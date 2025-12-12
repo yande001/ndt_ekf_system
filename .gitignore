@@ -1,0 +1,50 @@
+# ROS build artifacts
+build/
+install/
+log/
+devel/
+
+# Datasets (large bag files and data)
+datasets/
+M2DGR_dataset/
+
+# ROS bag files
+*.bag
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+env/
+venv/
+ENV/
+*.egg-info/
+dist/
+*.pyc
+
+# C++
+*.o
+*.a
+*.so
+*.dylib
+*.exe
+*.out
+*.app
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.DS_Store
+
+# Documentation
+*.md
+
+# Temporary files
+*.log
+*.tmp
+*.bak

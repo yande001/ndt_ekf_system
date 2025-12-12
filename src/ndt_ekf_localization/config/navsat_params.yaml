@@ -1,0 +1,34 @@
+# Navsat Transform: GPS to Odometry Conversion
+# Transforms GPS lat/lon coordinates to UTM for EKF-Map fusion
+
+navsat_transform:
+  ros__parameters:
+    frequency: 10.0                # GPS update rate (Hz)
+    delay: 3.0                     # Wait for filter convergence (seconds)
+
+    # Coordinate transformation
+    magnetic_declination_radians: 0.0  # Set based on location
+                                       # Look up at: https://www.ngdc.noaa.gov/geomag/calculators/magcalc.shtml
+    yaw_offset: 1.5707963267989    # 90 degrees (π/2 radians)
+                                   # Adjust if IMU reads 0 at east instead of north
+
+    zero_altitude: false           # Keep altitude information from GPS
+    broadcast_utm_transform: false # EKF handles map→odom, not this node
+    publish_filtered_gps: true     # Publish GPS in map frame
+
+    use_odometry_yaw: true         # Use EKF yaw, not GPS heading
+    wait_for_datum: false          # Auto-initialize from first GPS fix
+
+    # Input topics (adjust to your dataset)
+    imu_topic: /imu/data
+    gps_topic: /gps/fix            # GPS fix topic from dataset
+    odometry_topic: /odometry/local  # From EKF-odom
+
+    # Output topic
+    # Automatically publishes to: /odometry/gps (consumed by EKF-map)
+
+# Usage Notes:
+# 1. Check magnetic declination for your location and update above
+# 2. Verify yaw_offset based on IMU orientation convention
+# 3. Ensure GPS topic provides sensor_msgs/NavSatFix messages
+# 4. The node will wait for both GPS and IMU data before publishing

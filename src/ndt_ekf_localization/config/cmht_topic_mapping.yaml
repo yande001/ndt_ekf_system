@@ -1,0 +1,58 @@
+# CMHT Dataset Topic Mapping
+# Maps CMHT dataset topics to standard names expected by localization system
+
+# IMPORTANT: These are placeholder topic names!
+# After downloading CMHT dataset, run: ros2 bag info <bag_name>
+# Then update these mappings based on actual topic names in the dataset
+
+topic_remappings:
+  # LiDAR point cloud
+  # Common names: /velodyne_points, /lidar/points, /points_raw, /os_cloud_node/points
+  lidar:
+    from: "/velodyne_points"   # Update with actual CMHT topic
+    to: "/points_raw"
+
+  # IMU data
+  # Common names: /imu/data, /imu, /imu/data_raw, /vectornav/imu
+  imu:
+    from: "/imu/data"          # Update with actual CMHT topic
+    to: "/imu/data"
+
+  # GPS fix
+  # Common names: /fix, /gps/fix, /navsat/fix, /ublox/fix
+  gps:
+    from: "/fix"               # Update with actual CMHT topic
+    to: "/gps/fix"
+
+  # Wheel odometry (if available)
+  # Common names: /odom, /wheel_odometry, /vehicle/odom
+  wheel_odom:
+    from: "/odom"              # Update with actual CMHT topic (if exists)
+    to: "/wheel/odometry"
+
+  # Camera topics (not used for localization, but available)
+  cameras:
+    color_front:
+      from: "/camera/color/image_raw"
+      to: "/camera/front/color"
+    ir_front:
+      from: "/camera/ir/image_raw"
+      to: "/camera/front/ir"
+
+# Steps to Configure:
+# 1. Download CMHT dataset from FRDR
+# 2. Inspect bag: ros2 bag info <cmht_bag_file>
+# 3. Note down actual topic names for LiDAR, IMU, GPS
+# 4. Update the "from" fields above with actual names
+# 5. Save this file
+# 6. Use in launch file with remapping
+
+# Example inspection command:
+# $ ros2 bag info /path/to/cmht/bag
+# This will show all topics in the bag with their message types
+
+# Expected message types:
+# - LiDAR: sensor_msgs/msg/PointCloud2
+# - IMU: sensor_msgs/msg/Imu
+# - GPS: sensor_msgs/msg/NavSatFix
+# - Odom: nav_msgs/msg/Odometry

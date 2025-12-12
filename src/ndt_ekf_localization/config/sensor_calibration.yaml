@@ -1,0 +1,58 @@
+# Sensor Calibration: Static TF Transforms
+# Defines the mounting positions of sensors relative to base_link
+
+# IMPORTANT: Adjust these values based on your actual sensor mounting!
+# These are placeholder values and must be measured from your platform
+
+static_transforms:
+  # LiDAR (Velodyne) mounting
+  - parent_frame: "base_link"
+    child_frame: "velodyne"
+    translation:
+      x: 0.0    # Forward offset (m)
+      y: 0.0    # Left offset (m)
+      z: 1.8    # Upward offset (m) - typical roof mounting
+    rotation:     # Quaternion [x, y, z, w]
+      x: 0.0
+      y: 0.0
+      z: 0.0
+      w: 1.0    # No rotation (aligned with base_link)
+
+  # IMU mounting
+  - parent_frame: "base_link"
+    child_frame: "imu_link"
+    translation:
+      x: 0.0    # Forward offset (m)
+      y: 0.0    # Left offset (m)
+      z: 0.5    # Upward offset (m)
+    rotation:
+      x: 0.0
+      y: 0.0
+      z: 0.0
+      w: 1.0
+
+  # GPS antenna mounting
+  - parent_frame: "base_link"
+    child_frame: "gps_link"
+    translation:
+      x: 0.0    # Forward offset (m)
+      y: 0.0    # Left offset (m)
+      z: 2.0    # Upward offset (m) - GPS antenna height
+    rotation:
+      x: 0.0
+      y: 0.0
+      z: 0.0
+      w: 1.0
+
+# Notes on Measuring Sensor Positions:
+# 1. Use a measuring tape or laser measure
+# 2. Measure from base_link (usually center of rear axle) to sensor
+# 3. Follow ROS convention: X=forward, Y=left, Z=up
+# 4. For rotation, measure sensor orientation:
+#    - Use quaternions or convert from RPY (roll-pitch-yaw)
+#    - Tool: https://quaternions.online/
+
+# CMHT Dataset Specific:
+# - Check CMHT dataset documentation for actual sensor mounting
+# - Look for calibration files in the dataset
+# - May be provided as part of the dataset metadata

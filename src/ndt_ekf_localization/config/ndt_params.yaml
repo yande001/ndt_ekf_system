@@ -1,0 +1,81 @@
+# NDT Scan Matcher Parameters
+# Optimized for Velodyne VLP-32/64 LiDAR
+
+/**:
+  ros__parameters:
+    # Frame Configuration
+    frame:
+      base_frame: "base_link"
+      ndt_base_frame: "ndt_base_link"
+      map_frame: "map"
+
+    # Sensor Configuration
+    sensor_points:
+      timeout_sec: 1.0
+      required_distance: 10.0  # Minimum range for valid scan matching (m)
+
+    # NDT Algorithm Parameters (Optimized for VLP-32/64)
+    ndt:
+      # Core NDT parameters
+      trans_epsilon: 0.01        # Convergence threshold (m)
+      step_size: 0.1             # Newton line search step
+      resolution: 2.0            # Voxel grid resolution (m)
+                                 # VLP-32: 1.5-2.5m, VLP-64: 1.0-2.0m
+      max_iterations: 30         # Maximum iterations
+      num_threads: 4             # CPU cores for parallel processing
+                                 # Adjust based on your hardware
+
+      regularization:
+        enable: false            # Enable for GPS-denied environments
+        scale_factor: 0.01
+
+    # Covariance Output (Critical for EKF fusion)
+    covariance:
+      output_pose_covariance:    # 6x6 covariance matrix
+        [0.0225, 0.0,   0.0,   0.0,      0.0,      0.0,     # x: 15cm std
+         0.0,   0.0225, 0.0,   0.0,      0.0,      0.0,     # y: 15cm std
+         0.0,   0.0,   0.0225, 0.0,      0.0,      0.0,     # z: 15cm std
+         0.0,   0.0,   0.0,   0.000625, 0.0,      0.0,     # roll: 0.025 rad
+         0.0,   0.0,   0.0,   0.0,      0.000625, 0.0,     # pitch: 0.025 rad
+         0.0,   0.0,   0.0,   0.0,      0.0,      0.000625]# yaw: 0.025 rad
+
+      covariance_estimation:
+        covariance_estimation_type: 1  # LAPLACE_APPROXIMATION
+        # 0=FIXED_VALUE, 1=LAPLACE_APPROXIMATION,
+        # 2=MULTI_NDT, 3=MULTI_NDT_SCORE
+        scale_factor: 1.0
+
+    # Validation Thresholds
+    validation:
+      initial_pose_timeout_sec: 1.0
+      initial_to_result_distance_tolerance_m: 3.0
+      critical_upper_bound_exe_time_ms: 100.0
+      skipping_publish_num: 5
+
+    # Score-based filtering
+    score_estimation:
+      converged_param_type: 1  # NEAREST_VOXEL_TRANSFORMATION_LIKELIHOOD
+      converged_param_nearest_voxel_transformation_likelihood: 2.3
+
+    # Dynamic map loading (for large maps)
+    dynamic_map_loading:
+      update_distance: 20.0    # Update when robot moves 20m
+      map_radius: 150.0        # Load 150m radius
+      lidar_radius: 100.0      # VLP-32: ~100m, VLP-64: ~120m
+
+# Parameter Tuning Guidelines:
+#
+# For VLP-32 (32 channels, ~100m range):
+#   resolution: 1.5-2.5m (start with 2.0m)
+#   max_iterations: 25-30
+#   lidar_radius: 100.0m
+#
+# For VLP-64 (64 channels, ~120m range):
+#   resolution: 1.0-2.0m (start with 1.5m)
+#   max_iterations: 30-35
+#   lidar_radius: 120.0m
+#
+# Environment-Specific Tuning:
+#   Urban (many features): resolution = 1.0-1.5m
+#   Highway (sparse features): resolution = 2.0-3.0m
+#   Indoor: resolution = 0.5-1.0m
