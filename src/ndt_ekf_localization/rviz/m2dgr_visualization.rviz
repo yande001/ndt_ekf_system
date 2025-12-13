@@ -71,7 +71,7 @@ Visualization Manager:
       Name: Map PointCloud
       Position Transformer: XYZ
       Selectable: true
-      Size (Pixels): 2
+      Size (Pixels): 1
       Size (m): 0.02
       Style: Points
       Topic:
