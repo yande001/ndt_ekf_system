@@ -323,11 +323,10 @@ private:
         Eigen::Matrix4f T_sensor_base = T_base_sensor.inverse();
         base_pose = current_pose * T_sensor_base;
 
-        // Enhanced debug output with delta verification
+        // Enhanced debug output
         float delta_x = base_pose(0, 3) - current_pose(0, 3);
         float delta_y = base_pose(1, 3) - current_pose(1, 3);
         float delta_z = base_pose(2, 3) - current_pose(2, 3);
-        bool xy_unchanged = (std::abs(delta_x) < 0.01 && std::abs(delta_y) < 0.01);
 
         RCLCPP_INFO_THROTTLE(this->get_logger(), *this->get_clock(), 5000,
             "NDT Result Transformation:\n"
@@ -335,13 +334,11 @@ private:
             "  Base (map frame):       (%.2f, %.2f, %.2f)\n"
             "  Delta:                  (%.2f, %.2f, %.2f)\n"
             "  Expected Z delta:       -1.80m\n"
-            "  Actual Z delta:         %.2fm\n"
-            "  X,Y should be unchanged: %s",
+            "  Actual Z delta:         %.2fm",
             current_pose(0, 3), current_pose(1, 3), current_pose(2, 3),
             base_pose(0, 3), base_pose(1, 3), base_pose(2, 3),
             delta_x, delta_y, delta_z,
-            delta_z,
-            xy_unchanged ? "YES" : "NO - BUG!");
+            delta_z);
 
       } catch (tf2::TransformException &ex) {
         RCLCPP_WARN_THROTTLE(this->get_logger(), *this->get_clock(), 5000,
