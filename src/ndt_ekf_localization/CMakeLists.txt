@@ -20,6 +20,8 @@ find_package(pcl_conversions REQUIRED)
 find_package(pcl_ros REQUIRED)
 find_package(PCL REQUIRED COMPONENTS common io filters)
 find_package(Eigen3 REQUIRED)
+find_package(OpenMP REQUIRED)
+find_package(ndt_omp REQUIRED)
 
 # Include directories
 include_directories(
@@ -40,6 +42,7 @@ set(dependencies
   tf2_geometry_msgs
   pcl_conversions
   pcl_ros
+  ndt_omp
 )
 
 # Map loader node
@@ -55,17 +58,33 @@ ament_target_dependencies(pose_relay_node ${dependencies})
 add_executable(localization_monitor src/localization_monitor.cpp)
 ament_target_dependencies(localization_monitor ${dependencies})
 
+# NDT scan-to-scan node
+add_executable(ndt_scan_to_scan_node src/ndt_scan_to_scan_node.cpp)
+ament_target_dependencies(ndt_scan_to_scan_node ${dependencies})
+target_link_libraries(ndt_scan_to_scan_node ${PCL_LIBRARIES})
+
+# NDT OMP node (scan-to-map with ndt_omp)
+add_executable(ndt_omp_node src/ndt_omp_node.cpp)
+ament_target_dependencies(ndt_omp_node ${dependencies})
+target_link_libraries(ndt_omp_node ${PCL_LIBRARIES})
+
 # Install executables
 install(TARGETS
   map_loader_node
   pose_relay_node
   localization_monitor
+  ndt_scan_to_scan_node
+  ndt_omp_node
   DESTINATION lib/${PROJECT_NAME}
 )
 
 # Install Python scripts
 install(PROGRAMS
   scripts/gt_publisher_node.py
+  scripts/initial_pose_publisher.py
+  scripts/build_map_from_gt.py
+  scripts/ndt_evaluation_node.py
+  scripts/analyze_ndt_results.py
   DESTINATION lib/${PROJECT_NAME}
 )
 

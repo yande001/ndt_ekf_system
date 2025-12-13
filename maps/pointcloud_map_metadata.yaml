@@ -1,0 +1,4 @@
+x_resolution: 100.0
+y_resolution: 100.0
+A:
+  path: gate_01_map.pcd

@@ -65,14 +65,21 @@ def generate_launch_description():
         trans = tf['translation']
         rot = tf['rotation']
 
+        # Use named arguments to avoid ambiguity in ROS2 Humble
         node = Node(
             package='tf2_ros',
             executable='static_transform_publisher',
             name=f'static_tf_{parent}_to_{child}',
             arguments=[
-                str(trans['x']), str(trans['y']), str(trans['z']),
-                str(rot['x']), str(rot['y']), str(rot['z']), str(rot['w']),
-                parent, child
+                '--x', str(trans['x']),
+                '--y', str(trans['y']),
+                '--z', str(trans['z']),
+                '--qx', str(rot['x']),
+                '--qy', str(rot['y']),
+                '--qz', str(rot['z']),
+                '--qw', str(rot['w']),
+                '--frame-id', parent,
+                '--child-frame-id', child
             ],
             output='log'
         )

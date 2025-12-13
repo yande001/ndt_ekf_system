@@ -1,0 +1,29 @@
+/**:
+  ros__parameters:
+    # NDT algorithm parameters
+    ndt_resolution: 2.0                    # Voxel grid resolution (m)
+    ndt_max_iterations: 30                 # Max optimization iterations
+    ndt_transformation_epsilon: 0.01       # Convergence threshold (m)
+    ndt_step_size: 0.1                     # Newton's method step size
+    ndt_num_threads: 4                     # OpenMP thread count
+
+    # Neighbor search method
+    # Options: KDTREE, DIRECT1, DIRECT7
+    # DIRECT7 recommended (balance of speed & stability)
+    neighbor_search_method: "DIRECT7"
+
+    # Output configuration
+    publish_tf: true                       # Publish map->base_link
+    base_frame: "base_link"
+    map_frame: "map"
+
+    # Scan filtering
+    min_scan_range: 1.0                    # Minimum point range (m)
+    max_scan_range: 100.0                  # Maximum point range (m)
+    min_points_threshold: 100              # Minimum points in scan
+
+    # Covariance scaling (tune for EKF fusion)
+    # Lower values = more confident in NDT estimate
+    # Higher values = less confident (more uncertainty)
+    position_covariance_scale: 1.0
+    orientation_covariance_scale: 1.0

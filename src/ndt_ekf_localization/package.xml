@@ -28,6 +28,7 @@
 
   <!-- Localization packages -->
   <depend>robot_localization</depend>
+  <depend>ndt_omp</depend>
 
   <!-- Launch and config -->
   <depend>launch_ros</depend>

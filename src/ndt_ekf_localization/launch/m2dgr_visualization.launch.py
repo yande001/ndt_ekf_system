@@ -5,13 +5,21 @@ M2DGR Dataset Visualization Launch File.
 Launches:
 1. ROS2 bag playback (converted from ROS1)
 2. Ground truth publisher
-3. Static TF transforms
-4. RViz2 with custom configuration
+3. PCD map loader (with downsampling)
+4. Static TF transforms
+5. RViz2 with custom configuration
 
 Usage:
   ros2 launch ndt_ekf_localization m2dgr_visualization.launch.py \
     bag_file:=/path/to/ros2_bags/gate_01 \
-    gt_file:=/path/to/gate_01_gt_enu.txt
+    gt_file:=/path/to/gate_01_gt_enu.txt \
+    map_path:=/path/to/gate_01_map.pcd
+
+Optional arguments:
+  enable_map:=false    # Disable map visualization
+  enable_rviz:=false   # Disable RViz
+  start_paused:=true   # Start bag paused
+  bag_rate:=0.5        # Slow down playback
 """
 
 import os
@@ -76,6 +84,18 @@ def generate_launch_description():
         description='Enable RViz visualization'
     )
 
+    map_path_arg = DeclareLaunchArgument(
+        'map_path',
+        default_value='/home/newslab/ndt_ekf_test/maps/gate_01_map.pcd',
+        description='Path to PCD map file for visualization'
+    )
+
+    enable_map_arg = DeclareLaunchArgument(
+        'enable_map',
+        default_value='true',
+        description='Enable map visualization'
+    )
+
     # Launch configurations
     bag_file = LaunchConfiguration('bag_file')
     gt_file = LaunchConfiguration('gt_file')
@@ -84,6 +104,8 @@ def generate_launch_description():
     bag_rate = LaunchConfiguration('bag_rate')
     start_paused = LaunchConfiguration('start_paused')
     enable_rviz = LaunchConfiguration('enable_rviz')
+    map_path = LaunchConfiguration('map_path')
+    enable_map = LaunchConfiguration('enable_map')
 
     # Static TF transforms
     static_transforms_launch = IncludeLaunchDescription(
@@ -128,6 +150,22 @@ def generate_launch_description():
         output='screen'
     )
 
+    # Map loader node (with downsampling for visualization)
+    map_loader_node = Node(
+        package='ndt_ekf_localization',
+        executable='map_loader_node',
+        name='map_loader',
+        parameters=[{
+            'map_path': map_path,
+            'map_frame': 'map',
+            'use_downsampling': True,
+            'downsample_resolution': 0.5,  # 0.5m voxels for performance
+            'use_sim_time': use_sim_time
+        }],
+        output='screen',
+        condition=IfCondition(enable_map)
+    )
+
     # RViz2
     rviz_node = Node(
         package='rviz2',
@@ -145,6 +183,12 @@ def generate_launch_description():
         actions=[gt_publisher]
     )
 
+    # Delayed start for map loader (after bag starts, before RViz)
+    delayed_map_loader = TimerAction(
+        period=1.5,
+        actions=[map_loader_node]
+    )
+
     # Delayed start for RViz (let everything else start first)
     delayed_rviz = TimerAction(
         period=3.0,
@@ -160,11 +204,14 @@ def generate_launch_description():
         bag_rate_arg,
         start_paused_arg,
         enable_rviz_arg,
+        map_path_arg,
+        enable_map_arg,
 
         # Nodes
         static_transforms_launch,
         bag_play,
         bag_play_no_pause,  # Fixed: Both versions needed for conditional launch
+        delayed_map_loader,
         delayed_gt_publisher,
         delayed_rviz
     ])

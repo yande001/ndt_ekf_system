@@ -31,7 +31,7 @@ public:
     if (!map_path_.empty()) {
       load_and_publish_map();
     } else {
-      RCLCPP_WARN(this->get_logger(), "No map_path specified. Waiting for service call...");
+      RCLCPP_WARN(this->get_logger(), "No map_path specified.");
     }
 
     RCLCPP_INFO(this->get_logger(), "Map loader node initialized");
