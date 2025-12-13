@@ -31,7 +31,7 @@ Parameters:
 """
 
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription, ExecuteProcess
+from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription, ExecuteProcess, OpaqueFunction
 from launch.substitutions import LaunchConfiguration, PathJoinSubstitution
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch_ros.actions import Node
@@ -90,8 +90,14 @@ def generate_launch_description():
 
     loop_bag_arg = DeclareLaunchArgument(
         'loop_bag',
-        default_value='true',
-        description='Loop bag playback'
+        default_value='false',  # Changed from 'true' - evaluation needs single-pass
+        description='Loop bag playback (use true for visualization, false for evaluation)'
+    )
+
+    sync_initial_pose_arg = DeclareLaunchArgument(
+        'sync_initial_pose',
+        default_value='true',  # True gives better initial pose accuracy
+        description='Wait for first scan before publishing initial pose (recommended: true)'
     )
 
     # Get configurations
@@ -102,6 +108,25 @@ def generate_launch_description():
     enable_scan_to_scan = LaunchConfiguration('enable_scan_to_scan')
     init_from_gt = LaunchConfiguration('init_from_gt')
     loop_bag = LaunchConfiguration('loop_bag')
+    sync_initial_pose = LaunchConfiguration('sync_initial_pose')
+
+    # Define bag player function (needs access to LaunchConfiguration objects)
+    def create_bag_player(context, *args, **kwargs):
+        """Create bag player node with conditional looping"""
+        # Get launch configuration values from context
+        bag_path_str = context.perform_substitution(bag_path)
+        loop_bag_str = context.perform_substitution(loop_bag)
+
+        # Build command with conditional --loop flag
+        cmd = ['ros2', 'bag', 'play', bag_path_str, '--clock']
+        if loop_bag_str.lower() == 'true':
+            cmd.append('--loop')
+
+        return [ExecuteProcess(
+            cmd=cmd,
+            output='screen',
+            shell=False
+        )]
 
     # Config file paths
     ndt_omp_params = PathJoinSubstitution([pkg_share, 'config', 'ndt_omp_params.yaml'])
@@ -121,11 +146,8 @@ def generate_launch_description():
     # ========================================
     # Node 1: Bag Player
     # ========================================
-    bag_player_node = ExecuteProcess(
-        cmd=['ros2', 'bag', 'play', bag_path, '--clock', '--loop'],
-        output='screen',
-        shell=False
-    )
+    # Use OpaqueFunction to conditionally add --loop flag
+    bag_player_node = OpaqueFunction(function=create_bag_player)
 
     # ========================================
     # Node 2: Ground Truth Publisher
@@ -192,6 +214,7 @@ def generate_launch_description():
             'frame_id': 'map',
             'publish_once': True,
             'delay_sec': 3.0,  # Wait for bag to start
+            'sync_with_scan': sync_initial_pose,  # Control timing of initial pose
         }],
         remappings=[
             ('/initialpose', '/ekf_pose_with_covariance'),
@@ -291,6 +314,7 @@ def generate_launch_description():
         enable_scan_to_scan_arg,
         init_from_gt_arg,
         loop_bag_arg,
+        sync_initial_pose_arg,
 
         # Static transforms
         static_transforms_launch,
