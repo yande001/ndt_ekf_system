@@ -1,9 +1,18 @@
 /**:
   ros__parameters:
-    # NDT algorithm parameters
-    ndt_resolution: 2.0                    # Voxel grid resolution (m)
-    ndt_max_iterations: 30                 # Max optimization iterations
-    ndt_transformation_epsilon: 0.01       # Convergence threshold (m)
+    # ========================================
+    # Dataset-Specific Topics (M2DGR)
+    # ========================================
+    # Override these for different datasets
+    scan_topic: "/velodyne_points"  # M2DGR LiDAR topic
+    imu_topic: "/handsfree/imu"     # M2DGR IMU topic
+
+    # ========================================
+    # NDT Algorithm Parameters
+    # ========================================
+    ndt_resolution: 1.5                    # Voxel grid resolution (m) - original value
+    ndt_max_iterations: 40                 # Max optimization iterations
+    ndt_transformation_epsilon: 0.01       # Convergence threshold
     ndt_step_size: 0.1                     # Newton's method step size
     ndt_num_threads: 4                     # OpenMP thread count
 
@@ -12,8 +21,15 @@
     # DIRECT7 recommended (balance of speed & stability)
     neighbor_search_method: "DIRECT7"
 
+    # Quality gating
+    # Fitness score threshold - rejects poor quality matches
+    # Quality guide: <0.3=excellent, 0.3-0.5=good, 0.5-0.8=marginal, >0.8=poor
+    # Increased from 1.0 to 1.5 based on testing: many valid convergences rejected at 1.0
+    # (test showed good matches with scores 1.0-1.3 being rejected)
+    fitness_score_threshold: 1.5
+
     # Output configuration
-    publish_tf: true                       # Publish map->base_link
+    publish_tf: false                      # Disabled - EKF publishes TF (smoother)
     base_frame: "base_link"
     map_frame: "map"
 
@@ -25,5 +41,16 @@
     # Covariance scaling (tune for EKF fusion)
     # Lower values = more confident in NDT estimate
     # Higher values = less confident (more uncertainty)
-    position_covariance_scale: 1.0
+    # Increased to 5.0 to better reflect actual NDT uncertainty
+    position_covariance_scale: 5.0
     orientation_covariance_scale: 1.0
+
+    # IMU-LiDAR yaw offset (radians)
+    # Compensates for frame convention difference between IMU and map
+    # M2DGR dataset has ~96.5 degree offset between IMU and GT yaw
+    imu_yaw_offset: 1.684
+
+    # Result validation thresholds
+    # Prevents large jumps when NDT converges to wrong local minimum
+    max_position_jump: 2.0                 # meters - max allowed position change per scan
+    max_yaw_jump: 0.5                      # radians (~30 deg) - max allowed yaw change
