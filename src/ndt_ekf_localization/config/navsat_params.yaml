@@ -1,34 +1,33 @@
 # Navsat Transform: GPS to Odometry Conversion
-# Transforms GPS lat/lon coordinates to UTM for EKF-Map fusion
+# Transforms GPS lat/lon coordinates to UTM/ENU for EKF-Map fusion
+# Configured for M2DGR dataset
 
 navsat_transform:
   ros__parameters:
-    frequency: 10.0                # GPS update rate (Hz)
-    delay: 3.0                     # Wait for filter convergence (seconds)
+    frequency: 10.0                # Output rate (Hz)
+    delay: 0.0                     # No delay - start immediately
 
-    # Coordinate transformation
-    magnetic_declination_radians: 0.0  # Set based on location
-                                       # Look up at: https://www.ngdc.noaa.gov/geomag/calculators/magcalc.shtml
-    yaw_offset: 1.5707963267989    # 90 degrees (π/2 radians)
-                                   # Adjust if IMU reads 0 at east instead of north
+    # Coordinate transformation for M2DGR (Shanghai, China area)
+    # Magnetic declination: ~-5.5° (look up at ngdc.noaa.gov for exact location)
+    magnetic_declination_radians: -0.096  # ~-5.5 degrees
 
-    zero_altitude: false           # Keep altitude information from GPS
-    broadcast_utm_transform: false # EKF handles map→odom, not this node
-    publish_filtered_gps: true     # Publish GPS in map frame
+    # Yaw offset: Rotation to align IMU/odometry heading with ENU
+    # TESTING: Set to 0.0 - GPS ENU coordinates may already be aligned with map
+    yaw_offset: 0.0                # TEST: No rotation (was 1.684 = 96.5 degrees)
 
-    use_odometry_yaw: true         # Use EKF yaw, not GPS heading
+    zero_altitude: true            # Use 2D mode (ignore GPS altitude noise)
+    broadcast_utm_transform: false # EKF handles transforms
+    broadcast_cartesian_transform: false
+    publish_filtered_gps: true     # Publish filtered GPS for debugging
+
+    use_odometry_yaw: true         # Use EKF yaw instead of GPS heading
     wait_for_datum: false          # Auto-initialize from first GPS fix
 
-    # Input topics (adjust to your dataset)
-    imu_topic: /imu/data
-    gps_topic: /gps/fix            # GPS fix topic from dataset
-    odometry_topic: /odometry/local  # From EKF-odom
-
-    # Output topic
-    # Automatically publishes to: /odometry/gps (consumed by EKF-map)
+    # Frame IDs
+    world_frame: "map"
+    base_link_frame: "base_link"
 
 # Usage Notes:
-# 1. Check magnetic declination for your location and update above
-# 2. Verify yaw_offset based on IMU orientation convention
-# 3. Ensure GPS topic provides sensor_msgs/NavSatFix messages
-# 4. The node will wait for both GPS and IMU data before publishing
+# - Input: /ublox/fix (NavSatFix), /handsfree/imu (Imu), /odometry/local (Odometry)
+# - Output: /odometry/gps (Odometry in map frame)
+# - The navsat_transform_node converts lat/lon to local ENU coordinates

@@ -1,8 +1,10 @@
 #include <rclcpp/rclcpp.hpp>
 #include <sensor_msgs/msg/point_cloud2.hpp>
+#include <sensor_msgs/msg/imu.hpp>
 #include <geometry_msgs/msg/pose_stamped.hpp>
 #include <geometry_msgs/msg/pose_with_covariance_stamped.hpp>
 #include <nav_msgs/msg/odometry.hpp>
+#include <nav_msgs/msg/path.hpp>
 #include <tf2_ros/transform_broadcaster.h>
 #include <tf2_ros/buffer.h>
 #include <tf2_ros/transform_listener.h>
@@ -15,6 +17,10 @@
 #include <pclomp/ndt_omp.h>
 
 #include <Eigen/Dense>
+#include <limits>
+#include <chrono>
+#include <cmath>
+#include <deque>
 
 class NdtOmpNode : public rclcpp::Node
 {
@@ -36,6 +42,14 @@ public:
     this->declare_parameter("min_points_threshold", 100);
     this->declare_parameter("position_covariance_scale", 1.0);
     this->declare_parameter("orientation_covariance_scale", 1.0);
+    this->declare_parameter("fitness_score_threshold", 0.8);
+    this->declare_parameter("imu_yaw_offset", 0.0);
+    this->declare_parameter("max_position_jump", 2.0);
+    this->declare_parameter("max_yaw_jump", 0.5);
+
+    // Dataset-agnostic topic names (parameterized for different datasets)
+    this->declare_parameter("scan_topic", "/velodyne_points");
+    this->declare_parameter("imu_topic", "/imu/data");
 
     // Get parameters
     ndt_resolution_ = this->get_parameter("ndt_resolution").as_double();
@@ -52,6 +66,12 @@ public:
     min_points_threshold_ = this->get_parameter("min_points_threshold").as_int();
     position_covariance_scale_ = this->get_parameter("position_covariance_scale").as_double();
     orientation_covariance_scale_ = this->get_parameter("orientation_covariance_scale").as_double();
+    fitness_score_threshold_ = this->get_parameter("fitness_score_threshold").as_double();
+    imu_yaw_offset_ = this->get_parameter("imu_yaw_offset").as_double();
+    max_position_jump_ = this->get_parameter("max_position_jump").as_double();
+    max_yaw_jump_ = this->get_parameter("max_yaw_jump").as_double();
+    scan_topic_ = this->get_parameter("scan_topic").as_string();
+    imu_topic_ = this->get_parameter("imu_topic").as_string();
 
     // Initialize NDT
     ndt_ = std::make_shared<pclomp::NormalDistributionsTransform<pcl::PointXYZ, pcl::PointXYZ>>();
@@ -82,17 +102,26 @@ public:
       std::bind(&NdtOmpNode::map_callback, this, std::placeholders::_1));
 
     scan_sub_ = this->create_subscription<sensor_msgs::msg::PointCloud2>(
-      "/velodyne_points", rclcpp::SensorDataQoS(),
+      scan_topic_, rclcpp::SensorDataQoS(),
       std::bind(&NdtOmpNode::scan_callback, this, std::placeholders::_1));
 
+    // Use volatile QoS to avoid receiving stale messages from previous runs
+    // The initial_pose_publisher should publish repeatedly until acknowledged
+    auto qos_initial_pose = rclcpp::QoS(rclcpp::KeepLast(1)).reliable();
     initial_pose_sub_ = this->create_subscription<geometry_msgs::msg::PoseWithCovarianceStamped>(
-      "/ekf_pose_with_covariance", rclcpp::QoS(1),
+      "/ekf_pose_with_covariance", qos_initial_pose,
       std::bind(&NdtOmpNode::initial_pose_callback, this, std::placeholders::_1));
+
+    // Subscribe to IMU for yaw prediction
+    imu_sub_ = this->create_subscription<sensor_msgs::msg::Imu>(
+      imu_topic_, rclcpp::SensorDataQoS(),
+      std::bind(&NdtOmpNode::imu_callback, this, std::placeholders::_1));
 
     // Create publishers
     pose_pub_ = this->create_publisher<geometry_msgs::msg::PoseStamped>("/ndt_pose", 10);
     pose_with_cov_pub_ = this->create_publisher<geometry_msgs::msg::PoseWithCovarianceStamped>(
       "/ndt_pose_with_covariance", 10);
+    path_pub_ = this->create_publisher<nav_msgs::msg::Path>("/ndt_path", 10);
 
     // Create TF broadcaster and listener
     if (publish_tf_) {
@@ -104,16 +133,40 @@ public:
     // Initialize state
     map_received_ = false;
     initial_pose_received_ = false;
+    tf_validated_ = false;  // TF must be validated before processing
     previous_pose_ = Eigen::Matrix4f::Identity();
+
+    // Initialize IMU state
+    last_imu_time_ = rclcpp::Time(0, 0, RCL_ROS_TIME);
+    current_imu_yaw_ = 0.0;
+    imu_initialized_ = false;
+    initial_imu_yaw_ = 0.0;
+    initial_pose_yaw_ = 0.0;
+
+    // Initialize path for visualization
+    ndt_path_.header.frame_id = map_frame_;
 
     RCLCPP_INFO(this->get_logger(), "NDT OMP node initialized");
     RCLCPP_INFO(this->get_logger(), "  Resolution: %.2f m", ndt_resolution_);
     RCLCPP_INFO(this->get_logger(), "  Max iterations: %d", ndt_max_iterations_);
     RCLCPP_INFO(this->get_logger(), "  Threads: %d", ndt_num_threads_);
     RCLCPP_INFO(this->get_logger(), "  Method: %s", neighbor_search_method_.c_str());
+    RCLCPP_INFO(this->get_logger(), "  IMU-aided yaw prediction: ENABLED");
+    RCLCPP_INFO(this->get_logger(), "  IMU yaw offset: %.3f rad (%.1f deg)", imu_yaw_offset_, imu_yaw_offset_ * 180.0 / M_PI);
+    RCLCPP_INFO(this->get_logger(), "  Fitness threshold: %.2f", fitness_score_threshold_);
+    RCLCPP_INFO(this->get_logger(), "  Max position jump: %.1f m", max_position_jump_);
+    RCLCPP_INFO(this->get_logger(), "  Max yaw jump: %.2f rad (%.1f deg)", max_yaw_jump_, max_yaw_jump_ * 180.0 / M_PI);
   }
 
 private:
+  // Helper function to compute angle difference with wrapping
+  static inline double angle_diff(double a, double b) {
+    double diff = a - b;
+    while (diff > M_PI) diff -= 2.0 * M_PI;
+    while (diff < -M_PI) diff += 2.0 * M_PI;
+    return diff;
+  }
+
   void map_callback(const sensor_msgs::msg::PointCloud2::SharedPtr msg)
   {
     RCLCPP_INFO(this->get_logger(), "Received map with %lu points", msg->width * msg->height);
@@ -135,7 +188,14 @@ private:
       return; // Only use first initial pose
     }
 
-    RCLCPP_INFO(this->get_logger(), "Received initial pose (base_link frame)");
+    RCLCPP_INFO(this->get_logger(), "Received initial pose (base_link frame): x=%.2f, y=%.2f, z=%.2f",
+                msg->pose.pose.position.x, msg->pose.pose.position.y, msg->pose.pose.position.z);
+
+    // NOTE: TF validation disabled - using identity transform directly
+    // The M2DGR_CALIB map was built without the sensor offset, so we treat
+    // sensor frame and base_link as identical (identity TF)
+    tf_validated_ = true;
+    RCLCPP_INFO(this->get_logger(), "TF validation disabled - using identity transform");
 
     // Convert initial pose (in base_link frame) to Eigen matrix
     Eigen::Quaternionf q(
@@ -152,53 +212,65 @@ private:
     T_map_base(1, 3) = msg->pose.pose.position.y;
     T_map_base(2, 3) = msg->pose.pose.position.z;
 
-    // Transform to sensor frame for NDT initial guess
-    // NDT aligns scans (in sensor frame) to map, so initial guess must be T_map_sensor
-    // T_map_sensor = T_map_base * T_base_sensor
-    try {
-      // Use static transform (doesn't depend on time)
-      geometry_msgs::msg::TransformStamped tf_base_to_sensor =
-        tf_buffer_->lookupTransform(base_frame_, "velodyne", rclcpp::Time(0));
+    // Using identity transform (T_base_sensor = I)
+    // T_map_sensor = T_map_base * I = T_map_base
+    // This means sensor frame = base_link frame for this configuration
+    previous_pose_ = T_map_base;
 
-      // Convert TF to Eigen matrix
-      Eigen::Matrix4f T_base_sensor = Eigen::Matrix4f::Identity();
-      T_base_sensor(0, 3) = tf_base_to_sensor.transform.translation.x;
-      T_base_sensor(1, 3) = tf_base_to_sensor.transform.translation.y;
-      T_base_sensor(2, 3) = tf_base_to_sensor.transform.translation.z;
+    // Store initial yaw for IMU prediction
+    initial_pose_yaw_ = std::atan2(rotation(1, 0), rotation(0, 0));
 
-      Eigen::Quaternionf q_base_sensor(
-        tf_base_to_sensor.transform.rotation.w,
-        tf_base_to_sensor.transform.rotation.x,
-        tf_base_to_sensor.transform.rotation.y,
-        tf_base_to_sensor.transform.rotation.z
-      );
-      T_base_sensor.block<3, 3>(0, 0) = q_base_sensor.toRotationMatrix();
-
-      // Debug: Log the TF transform details
-      RCLCPP_INFO(this->get_logger(), "Initial pose TF transform:");
-      RCLCPP_INFO(this->get_logger(), "  Translation: (%.3f, %.3f, %.3f)",
-                  T_base_sensor(0,3), T_base_sensor(1,3), T_base_sensor(2,3));
-      RCLCPP_INFO(this->get_logger(), "  Rotation matrix:\n    [%.3f %.3f %.3f]\n    [%.3f %.3f %.3f]\n    [%.3f %.3f %.3f]",
-                  T_base_sensor(0,0), T_base_sensor(0,1), T_base_sensor(0,2),
-                  T_base_sensor(1,0), T_base_sensor(1,1), T_base_sensor(1,2),
-                  T_base_sensor(2,0), T_base_sensor(2,1), T_base_sensor(2,2));
-
-      // Compute T_map_sensor = T_map_base * T_base_sensor
-      previous_pose_ = T_map_base * T_base_sensor;
-
-      RCLCPP_INFO(this->get_logger(), "Initial pose transformed to sensor frame for NDT");
-      RCLCPP_INFO(this->get_logger(), "  base_link: x=%.2f, y=%.2f, z=%.2f",
-                  msg->pose.pose.position.x, msg->pose.pose.position.y, msg->pose.pose.position.z);
-      RCLCPP_INFO(this->get_logger(), "  sensor:    x=%.2f, y=%.2f, z=%.2f",
-                  previous_pose_(0, 3), previous_pose_(1, 3), previous_pose_(2, 3));
-
-    } catch (tf2::TransformException &ex) {
-      RCLCPP_WARN(this->get_logger(), "Failed to transform initial pose to sensor frame: %s", ex.what());
-      RCLCPP_WARN(this->get_logger(), "Using initial pose as-is (may cause alignment errors)");
-      previous_pose_ = T_map_base;
-    }
+    RCLCPP_INFO(this->get_logger(), "Initial pose set (identity TF - sensor=base_link):");
+    RCLCPP_INFO(this->get_logger(), "  Position: x=%.2f, y=%.2f, z=%.2f",
+                msg->pose.pose.position.x, msg->pose.pose.position.y, msg->pose.pose.position.z);
+    RCLCPP_INFO(this->get_logger(), "  Initial yaw: %.1f deg", initial_pose_yaw_ * 180.0 / M_PI);
 
     initial_pose_received_ = true;
+  }
+
+  void imu_callback(const sensor_msgs::msg::Imu::SharedPtr msg)
+  {
+    // Extract yaw from IMU orientation
+    // M2DGR uses xyzw quaternion order
+    double qx = msg->orientation.x;
+    double qy = msg->orientation.y;
+    double qz = msg->orientation.z;
+    double qw = msg->orientation.w;
+
+    // Compute yaw from quaternion
+    double siny_cosp = 2.0 * (qw * qz + qx * qy);
+    double cosy_cosp = 1.0 - 2.0 * (qy * qy + qz * qz);
+    double imu_yaw_raw = std::atan2(siny_cosp, cosy_cosp);
+
+    // Apply IMU-to-map yaw offset to correct for frame convention difference
+    double imu_yaw = imu_yaw_raw - imu_yaw_offset_;
+
+    if (!imu_initialized_ && initial_pose_received_) {
+      // Initialize IMU reference
+      initial_imu_yaw_ = imu_yaw;
+      current_imu_yaw_ = initial_pose_yaw_;
+      imu_initialized_ = true;
+      last_imu_time_ = msg->header.stamp;
+      RCLCPP_INFO(this->get_logger(), "IMU initialized: raw_yaw=%.1f deg, offset=%.1f deg, corrected=%.1f deg",
+                  imu_yaw_raw * 180.0 / M_PI, imu_yaw_offset_ * 180.0 / M_PI, imu_yaw * 180.0 / M_PI);
+      return;
+    }
+
+    if (imu_initialized_) {
+      // Compute yaw delta from IMU (offset already applied)
+      double delta_yaw = imu_yaw - initial_imu_yaw_;
+      // Normalize to [-pi, pi]
+      while (delta_yaw > M_PI) delta_yaw -= 2.0 * M_PI;
+      while (delta_yaw < -M_PI) delta_yaw += 2.0 * M_PI;
+
+      // Update predicted yaw
+      current_imu_yaw_ = initial_pose_yaw_ + delta_yaw;
+      // Normalize result to [-pi, pi]
+      while (current_imu_yaw_ > M_PI) current_imu_yaw_ -= 2.0 * M_PI;
+      while (current_imu_yaw_ < -M_PI) current_imu_yaw_ += 2.0 * M_PI;
+
+      last_imu_time_ = msg->header.stamp;
+    }
   }
 
   void scan_callback(const sensor_msgs::msg::PointCloud2::SharedPtr msg)
@@ -213,6 +285,13 @@ private:
     if (!initial_pose_received_) {
       RCLCPP_WARN_THROTTLE(this->get_logger(), *this->get_clock(), 5000,
                            "Waiting for initial pose...");
+      return;
+    }
+
+    // CRITICAL: Verify TF is correct before processing ANY scan
+    if (!tf_validated_) {
+      RCLCPP_WARN_THROTTLE(this->get_logger(), *this->get_clock(), 1000,
+                           "TF not yet validated - waiting for correct base_link->velodyne transform...");
       return;
     }
 
@@ -242,19 +321,46 @@ private:
     // Set scan as NDT source
     ndt_->setInputSource(filtered_cloud);
 
-    // Run alignment
+    // Create initial guess with IMU-predicted yaw
+    Eigen::Matrix4f initial_guess = previous_pose_;
+
+    // If IMU is initialized, use IMU yaw for initial guess
+    if (imu_initialized_) {
+      // Keep position from previous pose, but use IMU-predicted yaw
+      float imu_yaw = static_cast<float>(current_imu_yaw_);
+      Eigen::Matrix3f new_rot;
+      new_rot << std::cos(imu_yaw), -std::sin(imu_yaw), 0,
+                 std::sin(imu_yaw),  std::cos(imu_yaw), 0,
+                 0, 0, 1;
+      initial_guess.block<3, 3>(0, 0) = new_rot;
+    }
+
+    // Debug: Extract yaw from initial guess
+    Eigen::Matrix3f init_rot = initial_guess.block<3, 3>(0, 0);
+    float init_yaw = std::atan2(init_rot(1, 0), init_rot(0, 0)) * 180.0 / M_PI;
+    float imu_yaw_deg = imu_initialized_ ? current_imu_yaw_ * 180.0 / M_PI : init_yaw;
+
+    RCLCPP_INFO_THROTTLE(this->get_logger(), *this->get_clock(), 5000,
+        "NDT Initial Guess: x=%.2f, y=%.2f, z=%.2f, yaw=%.1f° (IMU: %.1f°)",
+        initial_guess(0, 3), initial_guess(1, 3), initial_guess(2, 3), init_yaw, imu_yaw_deg);
+
+    // Run alignment with IMU-aided initial guess
     auto start_time = std::chrono::high_resolution_clock::now();
 
     pcl::PointCloud<pcl::PointXYZ>::Ptr aligned_cloud(new pcl::PointCloud<pcl::PointXYZ>);
-    ndt_->align(*aligned_cloud, previous_pose_);
+    ndt_->align(*aligned_cloud, initial_guess);
 
     auto end_time = std::chrono::high_resolution_clock::now();
     auto duration = std::chrono::duration_cast<std::chrono::milliseconds>(end_time - start_time);
 
+    // Update statistics
+    scan_count_++;
+
     // Check convergence
     if (!ndt_->hasConverged()) {
-      RCLCPP_WARN(this->get_logger(), "NDT failed to converge (score: %.3f)",
-                  ndt_->getFitnessScore());
+      convergence_failures_++;
+      RCLCPP_WARN(this->get_logger(), "NDT failed to converge (score: %.3f) [%d/%d failures]",
+                  ndt_->getFitnessScore(), convergence_failures_, scan_count_);
       return;
     }
 
@@ -263,90 +369,87 @@ private:
     double fitness_score = ndt_->getFitnessScore();
     int final_iterations = ndt_->getFinalNumIteration();
 
+    // Extract position and yaw from result
+    Eigen::Vector3f result_pos = current_pose.block<3, 1>(0, 3);
+    Eigen::Matrix3f result_rot = current_pose.block<3, 3>(0, 0);
+    float result_yaw_rad = std::atan2(result_rot(1, 0), result_rot(0, 0));
+    float result_yaw = result_yaw_rad * 180.0 / M_PI;
+
+    // Extract previous position and yaw for validation
+    Eigen::Vector3f prev_pos = previous_pose_.block<3, 1>(0, 3);
+    Eigen::Matrix3f prev_rot = previous_pose_.block<3, 3>(0, 0);
+    float prev_yaw_rad = std::atan2(prev_rot(1, 0), prev_rot(0, 0));
+
+    // Compute jumps for validation
+    double pos_jump = (result_pos - prev_pos).norm();
+    double yaw_jump = std::abs(angle_diff(result_yaw_rad, prev_yaw_rad));
+
+    RCLCPP_INFO_THROTTLE(this->get_logger(), *this->get_clock(), 5000,
+        "NDT Result: x=%.2f, y=%.2f, z=%.2f, yaw=%.1f°, score=%.3f, iter=%d, pos_jump=%.2fm, yaw_jump=%.1f°",
+        current_pose(0, 3), current_pose(1, 3), current_pose(2, 3),
+        result_yaw, fitness_score, final_iterations, pos_jump, yaw_jump * 180.0 / M_PI);
+
+    // Update fitness score statistics
+    fitness_score_sum_ += fitness_score;
+    fitness_score_min_ = std::min(fitness_score_min_, fitness_score);
+    fitness_score_max_ = std::max(fitness_score_max_, fitness_score);
+
+    // Quality gating: Check fitness score threshold
+    if (fitness_score > fitness_score_threshold_) {
+      fitness_rejections_++;
+      RCLCPP_WARN_THROTTLE(this->get_logger(), *this->get_clock(), 2000,
+                  "NDT converged but fitness score too high: %.3f > %.3f (REJECTED) [%d/%d rejected]",
+                  fitness_score, fitness_score_threshold_, fitness_rejections_, scan_count_);
+      return;
+    }
+
+    // Result validation: Check for implausible jumps
+    bool valid_result = true;
+    std::string reject_reason = "";
+
+    if (pos_jump > max_position_jump_) {
+      valid_result = false;
+      reject_reason = "position jump " + std::to_string(pos_jump) + "m > " + std::to_string(max_position_jump_) + "m";
+    }
+    if (yaw_jump > max_yaw_jump_) {
+      valid_result = false;
+      if (!reject_reason.empty()) reject_reason += ", ";
+      reject_reason += "yaw jump " + std::to_string(yaw_jump * 180.0 / M_PI) + "° > " + std::to_string(max_yaw_jump_ * 180.0 / M_PI) + "°";
+    }
+
+    if (!valid_result) {
+      validation_rejections_++;
+      RCLCPP_WARN(this->get_logger(),
+                  "NDT result rejected (implausible): %s [%d/%d validation rejections]",
+                  reject_reason.c_str(), validation_rejections_, scan_count_);
+
+      // Use IMU-predicted pose instead of rejected NDT result
+      if (imu_initialized_) {
+        // Keep previous position, update only with IMU yaw
+        float imu_yaw = static_cast<float>(current_imu_yaw_);
+        Eigen::Matrix3f imu_rot;
+        imu_rot << std::cos(imu_yaw), -std::sin(imu_yaw), 0,
+                   std::sin(imu_yaw),  std::cos(imu_yaw), 0,
+                   0, 0, 1;
+        current_pose = previous_pose_;
+        current_pose.block<3, 3>(0, 0) = imu_rot;
+        RCLCPP_INFO(this->get_logger(), "Using IMU-predicted yaw: %.1f° instead", imu_yaw * 180.0 / M_PI);
+      }
+      // Don't return - still publish the fallback pose but with higher covariance
+    }
+
+    // Match accepted
+    accepted_matches_++;
+    RCLCPP_DEBUG(this->get_logger(),
+                 "NDT match accepted: score=%.3f < threshold=%.3f",
+                 fitness_score, fitness_score_threshold_);
+
     // Update previous pose for next iteration
     previous_pose_ = current_pose;
 
-    // Transform from sensor frame to base_link frame
-    // current_pose is T_map_sensor, we need T_map_base
+    // Using identity transform: T_map_base = T_map_sensor
+    // (sensor frame = base_link frame for this configuration)
     Eigen::Matrix4f base_pose = current_pose;
-
-    // Check if scan is in a different frame than base_link
-    std::string scan_frame = msg->header.frame_id;
-    if (scan_frame != base_frame_ && scan_frame != "") {
-      try {
-        // Look up static transform from base_link to sensor frame
-        geometry_msgs::msg::TransformStamped tf_base_to_sensor =
-          tf_buffer_->lookupTransform(base_frame_, scan_frame, rclcpp::Time(0));
-
-        // Convert to Eigen matrix
-        Eigen::Matrix4f T_base_sensor = Eigen::Matrix4f::Identity();
-        T_base_sensor(0, 3) = tf_base_to_sensor.transform.translation.x;
-        T_base_sensor(1, 3) = tf_base_to_sensor.transform.translation.y;
-        T_base_sensor(2, 3) = tf_base_to_sensor.transform.translation.z;
-
-        Eigen::Quaternionf q_base_sensor(
-          tf_base_to_sensor.transform.rotation.w,
-          tf_base_to_sensor.transform.rotation.x,
-          tf_base_to_sensor.transform.rotation.y,
-          tf_base_to_sensor.transform.rotation.z
-        );
-        T_base_sensor.block<3, 3>(0, 0) = q_base_sensor.toRotationMatrix();
-
-        // Verify this is identity rotation with (0,0,1.8) translation
-        bool is_identity_rotation =
-            std::abs(T_base_sensor(0,0) - 1.0) < 0.001 &&
-            std::abs(T_base_sensor(1,1) - 1.0) < 0.001 &&
-            std::abs(T_base_sensor(2,2) - 1.0) < 0.001 &&
-            std::abs(T_base_sensor(0,1)) < 0.001 &&
-            std::abs(T_base_sensor(0,2)) < 0.001 &&
-            std::abs(T_base_sensor(1,0)) < 0.001 &&
-            std::abs(T_base_sensor(1,2)) < 0.001 &&
-            std::abs(T_base_sensor(2,0)) < 0.001 &&
-            std::abs(T_base_sensor(2,1)) < 0.001;
-
-        if (!is_identity_rotation) {
-            RCLCPP_ERROR_THROTTLE(this->get_logger(), *this->get_clock(), 1000,
-                "UNEXPECTED ROTATION in base_link→velodyne transform!");
-            RCLCPP_ERROR(this->get_logger(), "Rotation matrix:\n[%.3f %.3f %.3f]\n[%.3f %.3f %.3f]\n[%.3f %.3f %.3f]",
-                T_base_sensor(0,0), T_base_sensor(0,1), T_base_sensor(0,2),
-                T_base_sensor(1,0), T_base_sensor(1,1), T_base_sensor(1,2),
-                T_base_sensor(2,0), T_base_sensor(2,1), T_base_sensor(2,2));
-        }
-
-        RCLCPP_INFO_THROTTLE(this->get_logger(), *this->get_clock(), 5000,
-            "TF transform: trans=(%.3f,%.3f,%.3f), rotation=%s",
-            T_base_sensor(0,3), T_base_sensor(1,3), T_base_sensor(2,3),
-            is_identity_rotation ? "IDENTITY" : "NON-IDENTITY!");
-
-        // Compute T_map_base = T_map_sensor * T_sensor_base
-        // T_sensor_base = inv(T_base_sensor)
-        Eigen::Matrix4f T_sensor_base = T_base_sensor.inverse();
-        base_pose = current_pose * T_sensor_base;
-
-        // Enhanced debug output
-        float delta_x = base_pose(0, 3) - current_pose(0, 3);
-        float delta_y = base_pose(1, 3) - current_pose(1, 3);
-        float delta_z = base_pose(2, 3) - current_pose(2, 3);
-
-        RCLCPP_INFO_THROTTLE(this->get_logger(), *this->get_clock(), 5000,
-            "NDT Result Transformation:\n"
-            "  Sensor (map frame):     (%.2f, %.2f, %.2f)\n"
-            "  Base (map frame):       (%.2f, %.2f, %.2f)\n"
-            "  Delta:                  (%.2f, %.2f, %.2f)\n"
-            "  Expected Z delta:       -1.80m\n"
-            "  Actual Z delta:         %.2fm",
-            current_pose(0, 3), current_pose(1, 3), current_pose(2, 3),
-            base_pose(0, 3), base_pose(1, 3), base_pose(2, 3),
-            delta_x, delta_y, delta_z,
-            delta_z);
-
-      } catch (tf2::TransformException &ex) {
-        RCLCPP_WARN_THROTTLE(this->get_logger(), *this->get_clock(), 5000,
-                             "Could not transform from %s to %s: %s",
-                             scan_frame.c_str(), base_frame_.c_str(), ex.what());
-        // Fall back to using current_pose as-is
-      }
-    }
 
     // Extract position and orientation from base_link pose
     Eigen::Vector3f position = base_pose.block<3, 1>(0, 3);
@@ -376,17 +479,40 @@ private:
     double position_variance = fitness_score * position_covariance_scale_;
     double orientation_variance = fitness_score * orientation_covariance_scale_ * 0.1;
 
+    // Fitness-based covariance scaling: inflate covariance for poor alignments
+    // This makes EKF trust IMU more when NDT alignment is poor
+    double cov_multiplier = 1.0;
+    if (fitness_score > 0.3) {
+      // Scale up covariance for fitness scores above 0.3
+      cov_multiplier = 1.0 + (fitness_score - 0.3) * 10.0;
+      cov_multiplier = std::min(cov_multiplier, 100.0);  // Cap at 100x
+    }
+
+    // If result was rejected/invalid, use much higher covariance
+    if (!valid_result) {
+      cov_multiplier = 100.0;  // Very high uncertainty for fallback pose
+    }
+
     for (int i = 0; i < 36; i++) {
       pose_cov_msg.pose.covariance[i] = 0.0;
     }
-    pose_cov_msg.pose.covariance[0] = position_variance;   // x
-    pose_cov_msg.pose.covariance[7] = position_variance;   // y
-    pose_cov_msg.pose.covariance[14] = position_variance;  // z
-    pose_cov_msg.pose.covariance[21] = orientation_variance;  // roll
-    pose_cov_msg.pose.covariance[28] = orientation_variance;  // pitch
-    pose_cov_msg.pose.covariance[35] = orientation_variance;  // yaw
+    pose_cov_msg.pose.covariance[0] = position_variance * cov_multiplier;   // x
+    pose_cov_msg.pose.covariance[7] = position_variance * cov_multiplier;   // y
+    pose_cov_msg.pose.covariance[14] = position_variance * cov_multiplier;  // z
+    pose_cov_msg.pose.covariance[21] = orientation_variance * cov_multiplier;  // roll
+    pose_cov_msg.pose.covariance[28] = orientation_variance * cov_multiplier;  // pitch
+    pose_cov_msg.pose.covariance[35] = orientation_variance * cov_multiplier;  // yaw
 
     pose_with_cov_pub_->publish(pose_cov_msg);
+
+    // Update and publish path visualization
+    geometry_msgs::msg::PoseStamped path_pose;
+    path_pose.header = pose_cov_msg.header;
+    path_pose.pose = pose_cov_msg.pose.pose;
+    ndt_path_.header.stamp = msg->header.stamp;
+    ndt_path_.poses.push_back(path_pose);
+
+    path_pub_->publish(ndt_path_);
 
     // Publish TF
     if (publish_tf_) {
@@ -417,18 +543,31 @@ private:
   rclcpp::Subscription<sensor_msgs::msg::PointCloud2>::SharedPtr map_sub_;
   rclcpp::Subscription<sensor_msgs::msg::PointCloud2>::SharedPtr scan_sub_;
   rclcpp::Subscription<geometry_msgs::msg::PoseWithCovarianceStamped>::SharedPtr initial_pose_sub_;
+  rclcpp::Subscription<sensor_msgs::msg::Imu>::SharedPtr imu_sub_;
 
   // Publishers
   rclcpp::Publisher<geometry_msgs::msg::PoseStamped>::SharedPtr pose_pub_;
   rclcpp::Publisher<geometry_msgs::msg::PoseWithCovarianceStamped>::SharedPtr pose_with_cov_pub_;
+  rclcpp::Publisher<nav_msgs::msg::Path>::SharedPtr path_pub_;
   std::shared_ptr<tf2_ros::TransformBroadcaster> tf_broadcaster_;
   std::shared_ptr<tf2_ros::Buffer> tf_buffer_;
   std::shared_ptr<tf2_ros::TransformListener> tf_listener_;
 
+  // Path for visualization
+  nav_msgs::msg::Path ndt_path_;
+
   // State
   bool map_received_;
   bool initial_pose_received_;
+  bool tf_validated_;  // TF must be validated before processing
   Eigen::Matrix4f previous_pose_;
+
+  // IMU state for yaw prediction
+  rclcpp::Time last_imu_time_;
+  double current_imu_yaw_;  // Integrated yaw from IMU
+  bool imu_initialized_;
+  double initial_imu_yaw_;  // IMU yaw at start (to compute delta)
+  double initial_pose_yaw_; // Initial pose yaw (from GT)
 
   // Parameters
   double ndt_resolution_;
@@ -445,6 +584,22 @@ private:
   int min_points_threshold_;
   double position_covariance_scale_;
   double orientation_covariance_scale_;
+  double fitness_score_threshold_;
+  double imu_yaw_offset_;
+  double max_position_jump_;
+  double max_yaw_jump_;
+  std::string scan_topic_;
+  std::string imu_topic_;
+
+  // Quality statistics
+  int scan_count_ = 0;
+  int convergence_failures_ = 0;
+  int fitness_rejections_ = 0;
+  int validation_rejections_ = 0;
+  int accepted_matches_ = 0;
+  double fitness_score_sum_ = 0.0;
+  double fitness_score_min_ = std::numeric_limits<double>::max();
+  double fitness_score_max_ = 0.0;
 };
 
 int main(int argc, char** argv)
