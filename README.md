@@ -52,7 +52,7 @@ The single-EKF system is a simplified localization architecture that's easier to
 ### 1. Build the Package
 
 ```bash
-cd /home/newslab/ndt_ekf_test
+cd ~/ndt_ekf_test
 source /opt/ros/humble/setup.bash
 colcon build --packages-select ndt_ekf_localization
 source install/setup.bash
@@ -99,91 +99,6 @@ evince frames.pdf
 ros2 topic echo /odometry/filtered
 ```
 
-### 4. Customize Parameters (Optional)
-
-**Use custom bag/map:**
-```bash
-ros2 launch ndt_ekf_localization ndt_single_ekf.launch.py \
-  bag_path:=/path/to/your/bag \
-  map_path:=/path/to/your/map.pcd \
-  gt_file:=/path/to/ground_truth.txt \
-  enable_rviz:=true
-```
-
-**Adjust playback speed:**
-```bash
-# Slower playback (better NDT performance)
-ros2 launch ndt_ekf_localization ndt_single_ekf.launch.py bag_rate:=0.3
-
-# Real-time playback
-ros2 launch ndt_ekf_localization ndt_single_ekf.launch.py bag_rate:=1.0
-```
-
-**Disable GPS fusion:**
-```bash
-ros2 launch ndt_ekf_localization ndt_single_ekf.launch.py enable_gps:=false
-```
-
-## System Architecture
-
-### Single-EKF Architecture
-```
-ROS2 Bag Playback (M2DGR)
-├── /velodyne_points → NDT Scan Matcher → /ndt_pose_with_covariance ─┐
-├── /handsfree/imu ─────────────────────────────────────────────────┼→ Single EKF
-└── /ublox/fix → Navsat Transform → /odometry/gps ─────────────────┘      ↓
-                                                                    /odometry/filtered
-                                                                    (map → base_link)
-```
-
-**Key Components:**
-- **Map Loader**: Loads PCD map for NDT matching
-- **NDT OMP**: GPU-accelerated scan-to-map matching (provides pose + covariance)
-- **Single EKF**: Fuses NDT pose + IMU + GPS into single estimate
-- **Navsat Transform**: Converts GPS lat/lon to local ENU coordinates
-- **Ground Truth Publisher**: Publishes reference trajectory for evaluation
-
-### Dual-EKF Architecture (Advanced)
-The project also includes a dual-EKF system for production deployments:
-```
-LiDAR → NDT Scan Matcher → Pose Estimates ┐
-IMU ────────────────────────────────────────┼→ EKF-Odom → Continuous Odometry
-Wheel Odometry ─────────────────────────────┤         ↓
-                                            │    EKF-Map → Global Localization
-GPS → Navsat Transform → UTM Odometry ──────┘
-```
-
-See `CLAUDE.md` for details on the dual-EKF system.
-
-## Key Features
-
-- **Single-EKF Architecture**: Simplified localization with direct map→base_link transform
-- **Multi-Sensor Fusion**: LiDAR (NDT) + IMU + GPS (optional)
-- **Production-Ready**: Uses Autoware NDT OMP and robot_localization packages
-- **M2DGR Dataset**: Pre-configured for gate_01 sequence with ground truth
-- **Real-time Visualization**: RViz integration with path comparison
-
-## Launch File Reference
-
-### Single-EKF System
-- **ndt_single_ekf.launch.py**: Complete single-EKF localization with M2DGR dataset
-  - Parameters: `bag_path`, `map_path`, `gt_file`, `enable_rviz`, `enable_gps`, `bag_rate`
-
-### Advanced Launches (Dual-EKF)
-- **ndt_full_system.launch.py**: Complete dual-EKF system
-- **m2dgr_visualization.launch.py**: M2DGR-specific visualization
-- **ndt_scan_to_scan.launch.py**: Scan-to-scan odometry (no map required)
-
-## Configuration Files
-
-Located in `src/ndt_ekf_localization/config/`:
-
-- **ekf_single.yaml**: Single-EKF sensor fusion parameters
-- **ekf_odom.yaml / ekf_map.yaml**: Dual-EKF configurations
-- **ndt_omp_params.yaml**: NDT scan matching parameters
-- **navsat_params.yaml**: GPS coordinate transformation
-- **sensor_calibration.yaml**: Static TF transforms (LiDAR/IMU mounting)
-
 ## Package Structure
 
 ```
@@ -208,23 +123,9 @@ ndt_ekf_localization/
 │   ├── ndt_omp_node.cpp       # NDT scan matcher
 │   ├── map_loader_node.cpp    # Map loading
 │   └── ndt_scan_to_scan_node.cpp
-├── CLAUDE.md                  # Comprehensive documentation
 └── README.md                  # This file
 ```
 
-## Documentation
-
-### Quick Reference (This File)
-- System requirements and installation
-- Quick start guide for single-EKF system
-- Common launch configurations
-
-### Comprehensive Guide (CLAUDE.md)
-- Detailed algorithm explanations (NDT, EKF)
-- Parameter tuning guidelines
-- Dual-EKF architecture
-- Dataset integration (CMHT, M2DGR)
-- Advanced troubleshooting
 
 ## Monitoring System Health
 
@@ -243,14 +144,6 @@ ros2 topic hz /odometry/gps
 # View TF tree
 ros2 run tf2_tools view_frames
 evince frames.pdf
-```
-
-**Dual-EKF Topics:**
-```bash
-# Check dual EKF outputs
-ros2 topic hz /odometry/local   # Continuous odometry
-ros2 topic hz /odometry/global  # Global localization
-ros2 topic echo /localization/status
 ```
 
 ## Troubleshooting
@@ -391,8 +284,6 @@ Update the launch file parameters to point to your data.
 - **M2DGR Dataset** (used by default): https://github.com/SJTU-ViSYS/M2DGR
   - Multi-modal dataset with LiDAR, IMU, GPS, ground truth
   - Gate sequences ideal for localization testing
-- **CMHT Dataset**: https://www.frdr-dfdr.ca/repo/dataset/88b29aa4-b77a-4500-8812-9bec4bae9a16
-  - Alternative ROS2 dataset with adverse weather conditions
 
 ### Key Packages
 - **NDT OMP**: https://github.com/koide3/ndt_omp
@@ -406,24 +297,11 @@ Update the launch file parameters to point to your data.
 - **REP-105** (Coordinate Frames): https://www.ros.org/reps/rep-0105.html
 - **ROS2 Humble**: https://docs.ros.org/en/humble/
 
-## Additional Documentation
-
-- **CLAUDE.md**: Comprehensive technical documentation including:
-  - Detailed algorithm explanations
-  - Dual-EKF architecture guide
-  - Parameter tuning reference
-  - Dataset integration guides
-  - Advanced troubleshooting
-
 ## Support
 
-**Project Location**: `/home/newslab/ndt_ekf_test`
+**Project Location**: `~/ndt_ekf_test`
 
 **Package Name**: `ndt_ekf_localization`
-
-**Maintainer**: NewsLab Team
-
-For technical details and advanced configuration, see `CLAUDE.md` in the package directory.
 
 ---
 
