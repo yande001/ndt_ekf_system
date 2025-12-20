@@ -6,38 +6,41 @@
 
 static_transforms:
   # LiDAR (Velodyne) mounting
+  # NOTE: Using identity transform because M2DGR_CALIB map was built without the offset.
+  # The map points are at raw LiDAR positions (no offset applied during map building).
+  # To maintain consistency, TF base_link->velodyne should also be identity.
   - parent_frame: "base_link"
     child_frame: "velodyne"
     translation:
-      x: 0.0    # Forward offset (m)
-      y: 0.0    # Left offset (m)
-      z: 1.8    # Upward offset (m) - typical roof mounting
+      x: 0.0    # Identity - no offset
+      y: 0.0
+      z: 0.0
     rotation:     # Quaternion [x, y, z, w]
       x: 0.0
       y: 0.0
       z: 0.0
-      w: 1.0    # No rotation (aligned with base_link)
+      w: 1.0    # Identity rotation
 
-  # IMU mounting
+  # IMU mounting (Handsfree - from M2DGR calibration)
   - parent_frame: "base_link"
     child_frame: "imu_link"
     translation:
-      x: 0.0    # Forward offset (m)
-      y: 0.0    # Left offset (m)
-      z: 0.5    # Upward offset (m)
+      x: -0.273   # Backward 27.3cm from LiDAR (M2DGR calibration)
+      y: 0.0005   # Nearly centered (M2DGR calibration)
+      z: -0.180   # Down 18cm from LiDAR (M2DGR calibration)
     rotation:
       x: 0.0
       y: 0.0
       z: 0.0
       w: 1.0
 
-  # GPS antenna mounting
+  # GPS antenna mounting (UBLOX - from M2DGR calibration)
   - parent_frame: "base_link"
-    child_frame: "gps_link"
+    child_frame: "gps"
     translation:
-      x: 0.0    # Forward offset (m)
-      y: 0.0    # Left offset (m)
-      z: 2.0    # Upward offset (m) - GPS antenna height
+      x: -0.098   # Backward 9.8cm from LiDAR (M2DGR calibration)
+      y: 0.006    # Right 0.6cm (M2DGR calibration)
+      z: 0.727    # Up 72.7cm from LiDAR (M2DGR calibration)
     rotation:
       x: 0.0
       y: 0.0
