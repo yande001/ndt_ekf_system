@@ -157,7 +157,11 @@ def generate_launch_description():
         package='tf2_ros',
         executable='static_transform_publisher',
         name='static_tf_map_to_odom',
-        arguments=['0', '0', '0', '0', '0', '0', 'map', 'odom'],
+        arguments=[
+            '--x', '0', '--y', '0', '--z', '0',
+            '--qx', '0', '--qy', '0', '--qz', '0', '--qw', '1',
+            '--frame-id', 'map', '--child-frame-id', 'odom'
+        ],
         parameters=[{'use_sim_time': True}]
     )
 
@@ -273,6 +277,7 @@ def generate_launch_description():
             'target_topic': '/ekf_pose_with_covariance',  # EKF initial pose
             'sync_with_scan': sync_initial_pose,
             'use_ground_truth': True,  # Use GT for initial pose
+            'publish_once': False,  # Publish repeatedly until received
         }]
     )
 
