@@ -41,15 +41,57 @@
 
 ### Dataset Requirements
 - **M2DGR Dataset** (default): Multi-modal dataset with LiDAR, IMU, GPS
-  - Download from: https://github.com/SJTU-ViSYS/M2DGR
-  - Pre-built map: `maps/gate_01_map_M2DGR_CALIB.pcd`
-  - Ground truth: `M2DGR_dataset/gate_01_gt_enu.txt`
+  - **Quick Download**: Use the provided download script
+    ```bash
+    bash scripts/download_dataset.sh
+    ```
+  - **Manual Download**:
+    - Original dataset: https://github.com/SJTU-ViSYS/M2DGR
+    - Pre-built map: [Google Drive Link](https://drive.google.com/file/d/1At58hDahMhKE7k5GG8nfDqLLVLrCAvbB/view?usp=drive_link)
+    - ROS2 bag (gate_01): [Google Drive Link](https://drive.google.com/drive/folders/1OVsHHHU75IYoQyJRxqQymlo79IpOB_DT?usp=drive_link)
+  - Ground truth: `M2DGR_dataset/gate_01_gt_enu.txt` (included in repo)
 
 ## Quick Start: Single-EKF Localization
 
 The single-EKF system is a simplified localization architecture that's easier to configure and debug than the dual-EKF system.
 
-### 1. Build the Package
+### Using Make (Recommended)
+
+The easiest way to get started is using the provided Makefile:
+
+```bash
+# View all available commands
+make help
+
+# Complete setup (first time only)
+make setup    # Install dependencies
+make prepare  # Download dataset
+make build    # Build the package
+
+# Or do all setup steps at once
+make all
+
+# Run the system
+make run      # Launch with RViz visualization
+```
+
+**Quick start for first-time users:**
+```bash
+cd ~/ndt_ekf_test
+make all      # This will install, download, and build everything
+make run      # Launch the system with visualization
+```
+
+**Check system status:**
+```bash
+make info     # Display installation and dataset status
+```
+
+### Manual Setup (Alternative)
+
+If you prefer not to use Make, follow these steps:
+
+#### 1. Build the Package
 
 ```bash
 cd ~/ndt_ekf_test
@@ -58,7 +100,7 @@ colcon build --packages-select ndt_ekf_localization
 source install/setup.bash
 ```
 
-### 2. Run Single-EKF System (Default Configuration)
+#### 2. Run Single-EKF System (Default Configuration)
 
 **Basic launch (no visualization):**
 ```bash
@@ -77,7 +119,7 @@ This will:
 ros2 launch ndt_ekf_localization ndt_single_ekf.launch.py enable_rviz:=true
 ```
 
-### 3. View Localization Results
+#### 3. View Localization Results
 
 In RViz, you should see:
 - **Map point cloud** (white/gray)
