@@ -51,6 +51,7 @@ class InitialPosePublisher(Node):
         self.declare_parameter('publish_once', True)
         self.declare_parameter('delay_sec', 2.0)  # Delay before publishing
         self.declare_parameter('sync_with_scan', True)  # Wait for first scan before publishing
+        self.declare_parameter('wait_for_map', True)  # Wait for map to be loaded before publishing
 
         # Get parameters
         self.use_manual = self.get_parameter('use_manual').value
@@ -67,17 +68,30 @@ class InitialPosePublisher(Node):
         self.publish_once = self.get_parameter('publish_once').value
         self.delay_sec = self.get_parameter('delay_sec').value
         self.sync_with_scan = self.get_parameter('sync_with_scan').value
+        self.wait_for_map = self.get_parameter('wait_for_map').value
 
-        # Publisher
+        # Publisher with volatile QoS - publish multiple times to ensure receipt
+        # Avoid transient_local to prevent stale messages from previous runs
+        from rclpy.qos import QoSProfile, QoSDurabilityPolicy, QoSReliabilityPolicy
+        qos = QoSProfile(
+            depth=1,
+            durability=QoSDurabilityPolicy.VOLATILE,
+            reliability=QoSReliabilityPolicy.RELIABLE
+        )
         self.pose_pub = self.create_publisher(
             PoseWithCovarianceStamped,
-            '/initialpose',
-            10
+            '/ekf_pose_with_covariance',
+            qos
         )
+
+        # Counter for repeated publishing
+        self.publish_count = 0
+        self.max_publish_count = 10  # Publish up to 10 times at 1Hz
 
         # State
         self.pose_published = False
         self.gps_received = False
+        self.map_received = False  # Track if map has been loaded
         self.enu_origin = None
         self.gt_data = []  # Loaded GT data for timestamp lookup
 
@@ -87,9 +101,28 @@ class InitialPosePublisher(Node):
             self.publish_manual_pose()
         elif self.use_ground_truth:
             self.get_logger().info(f'Using ground truth from: {self.gt_file}')
+            self.load_gt_data()
+
+            # Subscribe to map if wait_for_map is enabled
+            if self.wait_for_map:
+                self.get_logger().info('Waiting for map to be loaded...')
+                from rclpy.qos import QoSProfile, QoSDurabilityPolicy, QoSReliabilityPolicy
+                map_qos = QoSProfile(
+                    depth=1,
+                    durability=QoSDurabilityPolicy.TRANSIENT_LOCAL,
+                    reliability=QoSReliabilityPolicy.RELIABLE
+                )
+                self.map_sub = self.create_subscription(
+                    PointCloud2,
+                    '/map/pointcloud',
+                    self.map_callback,
+                    map_qos
+                )
+            else:
+                self.map_received = True  # Skip map waiting
+
             if self.sync_with_scan:
-                self.get_logger().info('Waiting for first scan to synchronize initial pose...')
-                self.load_gt_data()
+                self.get_logger().info('Will synchronize initial pose with scan after map is ready...')
                 # Subscribe to scans to get timing
                 self.scan_sub = self.create_subscription(
                     PointCloud2,
@@ -98,7 +131,9 @@ class InitialPosePublisher(Node):
                     10
                 )
             else:
-                self.publish_gt_pose()
+                if not self.wait_for_map:
+                    self.publish_gt_pose()
+                # If waiting for map, the map_callback will trigger publishing
         elif self.use_gps:
             self.get_logger().info('Waiting for GPS fix...')
             self.gps_sub = self.create_subscription(
@@ -198,10 +233,27 @@ class InitialPosePublisher(Node):
         except Exception as e:
             self.get_logger().error(f'Failed to load ground truth file: {e}')
 
+    def map_callback(self, msg):
+        """Callback when map is received - now ready to publish initial pose"""
+        if self.map_received:
+            return
+
+        self.map_received = True
+        map_points = msg.width * msg.height
+        self.get_logger().info(f'Map received ({map_points} points). Initial pose will be synchronized with next scan.')
+
+        # If not syncing with scan, publish GT pose now
+        if not self.sync_with_scan and not self.pose_published:
+            self.publish_gt_pose()
+
     def scan_callback_for_init_pose(self, msg):
-        """Callback for first scan - publish GT pose at scan timestamp"""
+        """Callback for scan - publish GT pose at scan timestamp after map is ready"""
         if self.pose_published:
             return
+
+        # Wait for map to be ready
+        if self.wait_for_map and not self.map_received:
+            return  # Don't publish yet, wait for map
 
         # Get scan timestamp
         scan_time = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
@@ -214,8 +266,8 @@ class InitialPosePublisher(Node):
 
         timestamp, x, y, z, qx, qy, qz, qw = gt_pose
 
-        self.get_logger().info(f'First scan at t={scan_time:.3f}, using GT at t={timestamp:.3f}')
-        self._publish_pose(x, y, z, qx, qy, qz, qw, 'ground truth (scan-synchronized)')
+        self.get_logger().info(f'Map ready. Scan at t={scan_time:.3f}, using GT at t={timestamp:.3f}')
+        self._publish_pose(x, y, z, qx, qy, qz, qw, 'ground truth (map+scan synchronized)')
 
     def find_closest_gt_pose(self, target_time):
         """Find GT pose closest to target timestamp"""
@@ -320,9 +372,23 @@ class InitialPosePublisher(Node):
             rclpy.shutdown()
 
     def _publish_pose(self, x, y, z, qx, qy, qz, qw, source):
-        """Publish pose with covariance"""
+        """Publish pose with covariance - publishes multiple times for reliability"""
         if self.pose_published and self.publish_once:
             return
+
+        # Store pose data for repeated publishing
+        self._pending_pose = (x, y, z, qx, qy, qz, qw, source)
+
+        # Publish immediately
+        self._do_publish_pose()
+
+        # Set up timer for repeated publishing (ensures late subscribers receive it)
+        if not hasattr(self, '_publish_timer') or self._publish_timer is None:
+            self._publish_timer = self.create_timer(1.0, self._repeated_publish_callback)
+
+    def _do_publish_pose(self):
+        """Actually publish the pose message"""
+        x, y, z, qx, qy, qz, qw, source = self._pending_pose
 
         pose_msg = PoseWithCovarianceStamped()
         pose_msg.header.stamp = self.get_clock().now().to_msg()
@@ -348,15 +414,28 @@ class InitialPosePublisher(Node):
         pose_msg.pose.covariance = covariance
 
         self.pose_pub.publish(pose_msg)
-        self.pose_published = True
+        self.publish_count += 1
 
         # Extract yaw for logging
         r = Rotation.from_quat([qx, qy, qz, qw])
         euler = r.as_euler('xyz')
         yaw_deg = math.degrees(euler[2])
 
-        self.get_logger().info(f'Published initial pose from {source}: '
-                             f'x={x:.2f}, y={y:.2f}, z={z:.2f}, yaw={yaw_deg:.1f}°')
+        if self.publish_count == 1:
+            self.get_logger().info(f'Published initial pose from {source}: '
+                                 f'x={x:.2f}, y={y:.2f}, z={z:.2f}, yaw={yaw_deg:.1f}°')
+            self.pose_published = True
+
+    def _repeated_publish_callback(self):
+        """Timer callback for repeated publishing"""
+        if self.publish_count >= self.max_publish_count:
+            if self._publish_timer:
+                self._publish_timer.cancel()
+                self._publish_timer = None
+            self.get_logger().info(f'Stopped publishing initial pose after {self.publish_count} times')
+            return
+
+        self._do_publish_pose()
 
 
 def main(args=None):
