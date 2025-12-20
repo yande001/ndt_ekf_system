@@ -21,6 +21,111 @@
 #include <chrono>
 #include <cmath>
 #include <deque>
+#include <unordered_map>
+#include <algorithm>
+
+// Anisotropy statistics for adaptive NDT
+struct AnisotropyStats {
+  double mean = 0.0;
+  double median = 0.0;
+  double p90 = 0.0;
+  int voxel_used = 0;
+};
+
+// Compute voxel covariance anisotropy statistics for adaptive NDT decision
+AnisotropyStats computeVoxelCovAnisotropy(
+    const pcl::PointCloud<pcl::PointXYZ>::Ptr& cloud,
+    float voxel_size = 10.0f,
+    int min_points_per_voxel = 10,
+    double clamp_max_ratio = 1e6)
+{
+  AnisotropyStats stats;
+  if (!cloud || cloud->empty()) return stats;
+
+  // Voxel grid key structure
+  struct Key { int x, y, z; };
+  struct KeyHash {
+    std::size_t operator()(const Key& k) const noexcept {
+      return ((std::size_t)k.x * 73856093u) ^ ((std::size_t)k.y * 19349663u) ^ ((std::size_t)k.z * 83492791u);
+    }
+  };
+  struct KeyEq {
+    bool operator()(const Key& a, const Key& b) const noexcept {
+      return a.x == b.x && a.y == b.y && a.z == b.z;
+    }
+  };
+
+  // Accumulator for each voxel
+  struct Accum {
+    int n = 0;
+    Eigen::Vector3d sum = Eigen::Vector3d::Zero();
+    Eigen::Matrix3d sum_xxT = Eigen::Matrix3d::Zero();
+  };
+
+  std::unordered_map<Key, Accum, KeyHash, KeyEq> voxel_map;
+  voxel_map.reserve(cloud->size() / 4 + 1);
+
+  const double inv = 1.0 / (double)voxel_size;
+
+  // Accumulate points into voxels
+  for (const auto& p : cloud->points) {
+    if (!std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.z)) continue;
+    Key k{ (int)std::floor(p.x * inv), (int)std::floor(p.y * inv), (int)std::floor(p.z * inv) };
+
+    Eigen::Vector3d x(p.x, p.y, p.z);
+    auto& a = voxel_map[k];
+    a.n += 1;
+    a.sum += x;
+    a.sum_xxT += x * x.transpose();
+  }
+
+  std::vector<double> ratios;
+  ratios.reserve(voxel_map.size());
+
+  // Compute anisotropy ratio for each voxel
+  for (const auto& kv : voxel_map) {
+    const auto& a = kv.second;
+    if (a.n < min_points_per_voxel) continue;
+
+    Eigen::Vector3d mean = a.sum / (double)a.n;
+    Eigen::Matrix3d cov = (a.sum_xxT / (double)a.n) - (mean * mean.transpose());
+
+    // Add regularization
+    cov += 1e-6 * Eigen::Matrix3d::Identity();
+
+    Eigen::SelfAdjointEigenSolver<Eigen::Matrix3d> es(cov);
+    if (es.info() != Eigen::Success) continue;
+
+    Eigen::Vector3d ev = es.eigenvalues(); // ascending order
+    double lmin = std::max(ev(0), 1e-12);
+    double lmax = std::max(ev(2), 1e-12);
+
+    double r = lmax / lmin;
+    r = std::min(r, clamp_max_ratio);
+
+    ratios.push_back(r);
+  }
+
+  stats.voxel_used = (int)ratios.size();
+  if (ratios.empty()) return stats;
+
+  // Compute statistics
+  double sum = 0.0;
+  for (double r : ratios) sum += r;
+  stats.mean = sum / ratios.size();
+
+  // Median and p90
+  std::sort(ratios.begin(), ratios.end());
+  auto at = [&](double q) {
+    int idx = (int)std::floor(q * (ratios.size() - 1));
+    idx = std::max(0, std::min(idx, (int)ratios.size() - 1));
+    return ratios[idx];
+  };
+  stats.median = at(0.50);
+  stats.p90 = at(0.90);
+
+  return stats;
+}
 
 class NdtOmpNode : public rclcpp::Node
 {
@@ -51,6 +156,12 @@ public:
     this->declare_parameter("scan_topic", "/velodyne_points");
     this->declare_parameter("imu_topic", "/imu/data");
 
+    // Adaptive NDT parameters
+    this->declare_parameter("enable_adaptive_resolution", false);
+    this->declare_parameter("anisotropy_threshold", 40.0);
+    this->declare_parameter("multi_scale_resolutions", std::vector<double>{2.0, 1.5, 1.0});
+    this->declare_parameter("min_improve_ratio", 0.02);
+
     // Get parameters
     ndt_resolution_ = this->get_parameter("ndt_resolution").as_double();
     ndt_max_iterations_ = this->get_parameter("ndt_max_iterations").as_int();
@@ -72,6 +183,10 @@ public:
     max_yaw_jump_ = this->get_parameter("max_yaw_jump").as_double();
     scan_topic_ = this->get_parameter("scan_topic").as_string();
     imu_topic_ = this->get_parameter("imu_topic").as_string();
+    enable_adaptive_resolution_ = this->get_parameter("enable_adaptive_resolution").as_bool();
+    anisotropy_threshold_ = this->get_parameter("anisotropy_threshold").as_double();
+    multi_scale_resolutions_ = this->get_parameter("multi_scale_resolutions").as_double_array();
+    min_improve_ratio_ = this->get_parameter("min_improve_ratio").as_double();
 
     // Initialize NDT
     ndt_ = std::make_shared<pclomp::NormalDistributionsTransform<pcl::PointXYZ, pcl::PointXYZ>>();
@@ -273,6 +388,65 @@ private:
     }
   }
 
+  // Multi-scale NDT alignment with early stopping
+  // Returns the aligned cloud and sets the final transformation in ndt_
+  pcl::PointCloud<pcl::PointXYZ>::Ptr multiScaleAlign(
+      const pcl::PointCloud<pcl::PointXYZ>::Ptr& source,
+      const Eigen::Matrix4f& initial_guess)
+  {
+    pcl::PointCloud<pcl::PointXYZ>::Ptr aligned(new pcl::PointCloud<pcl::PointXYZ>);
+    Eigen::Matrix4f guess = initial_guess;
+    double prev_fitness = std::numeric_limits<double>::infinity();
+
+    // Save original resolution to restore later
+    float original_resolution = ndt_resolution_;
+
+    // Set input source for NDT (target/map is already set in map_callback)
+    ndt_->setInputSource(source);
+
+    for (size_t i = 0; i < multi_scale_resolutions_.size(); i++) {
+      // Set resolution for this scale
+      ndt_->setResolution(multi_scale_resolutions_[i]);
+
+      // Perform alignment
+      ndt_->align(*aligned, guess);
+
+      // Get current fitness score
+      double current_fitness = ndt_->getFitnessScore();
+
+      // Early stopping check
+      if (i > 0 && std::isfinite(prev_fitness) && std::isfinite(current_fitness)) {
+        double improve = (prev_fitness - current_fitness) / std::max(std::abs(prev_fitness), 1e-9);
+
+        RCLCPP_INFO(this->get_logger(),
+                    "  Multi-scale [%zu/%zu]: res=%.2fm, fitness=%.4f, improve=%.1f%%",
+                    i + 1, multi_scale_resolutions_.size(), multi_scale_resolutions_[i],
+                    current_fitness, improve * 100.0);
+
+        if (improve < min_improve_ratio_) {
+          RCLCPP_INFO(this->get_logger(),
+                      "  Early stop at scale %zu (improve %.1f%% < %.1f%% threshold)",
+                      i + 1, improve * 100.0, min_improve_ratio_ * 100.0);
+          break;
+        }
+      } else if (i == 0) {
+        RCLCPP_INFO(this->get_logger(),
+                    "  Multi-scale [%zu/%zu]: res=%.2fm, fitness=%.4f (initial)",
+                    i + 1, multi_scale_resolutions_.size(), multi_scale_resolutions_[i],
+                    current_fitness);
+      }
+
+      // Update guess for next iteration
+      guess = ndt_->getFinalTransformation();
+      prev_fitness = current_fitness;
+    }
+
+    // Restore original resolution
+    ndt_->setResolution(original_resolution);
+
+    return aligned;
+  }
+
   void scan_callback(const sensor_msgs::msg::PointCloud2::SharedPtr msg)
   {
     // Check prerequisites
@@ -344,11 +518,27 @@ private:
         "NDT Initial Guess: x=%.2f, y=%.2f, z=%.2f, yaw=%.1f° (IMU: %.1f°)",
         initial_guess(0, 3), initial_guess(1, 3), initial_guess(2, 3), init_yaw, imu_yaw_deg);
 
+    // Decide whether to use adaptive multi-scale NDT
+    bool use_multi_scale = false;
+    if (enable_adaptive_resolution_) {
+      auto aniso = computeVoxelCovAnisotropy(filtered_cloud, 10.0f);
+      use_multi_scale = (aniso.median > anisotropy_threshold_);
+
+      RCLCPP_INFO_THROTTLE(this->get_logger(), *this->get_clock(), 2000,
+                           "Adaptive NDT | Anisotropy: median=%.1f (threshold=%.1f) -> %s",
+                           aniso.median, anisotropy_threshold_,
+                           use_multi_scale ? "MULTI-SCALE" : "SINGLE-SCALE");
+    }
+
     // Run alignment with IMU-aided initial guess
     auto start_time = std::chrono::high_resolution_clock::now();
 
     pcl::PointCloud<pcl::PointXYZ>::Ptr aligned_cloud(new pcl::PointCloud<pcl::PointXYZ>);
-    ndt_->align(*aligned_cloud, initial_guess);
+    if (use_multi_scale) {
+      aligned_cloud = multiScaleAlign(filtered_cloud, initial_guess);
+    } else {
+      ndt_->align(*aligned_cloud, initial_guess);
+    }
 
     auto end_time = std::chrono::high_resolution_clock::now();
     auto duration = std::chrono::duration_cast<std::chrono::milliseconds>(end_time - start_time);
@@ -590,6 +780,12 @@ private:
   double max_yaw_jump_;
   std::string scan_topic_;
   std::string imu_topic_;
+
+  // Adaptive NDT parameters
+  bool enable_adaptive_resolution_;
+  double anisotropy_threshold_;
+  std::vector<double> multi_scale_resolutions_;
+  double min_improve_ratio_;
 
   // Quality statistics
   int scan_count_ = 0;

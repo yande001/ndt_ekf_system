@@ -54,3 +54,31 @@
     # Prevents large jumps when NDT converges to wrong local minimum
     max_position_jump: 2.0                 # meters - max allowed position change per scan
     max_yaw_jump: 0.5                      # radians (~30 deg) - max allowed yaw change
+
+    # ========================================
+    # Adaptive NDT Parameters
+    # ========================================
+    # Enable adaptive multi-scale NDT based on environment complexity
+    # When enabled, analyzes voxel covariance anisotropy to decide strategy:
+    # - High anisotropy (structured environment) -> multi-scale for better convergence
+    # - Low anisotropy (isotropic environment) -> single-scale for efficiency
+    enable_adaptive_resolution: false      # Default OFF for safety (experimental feature)
+
+    # Anisotropy threshold for multi-scale decision
+    # If median anisotropy ratio (λ_max/λ_min) > threshold, use multi-scale
+    # Typical values: 30-50 (lower = more sensitive, uses multi-scale more often)
+    anisotropy_threshold: 40.0
+
+    # Multi-scale resolution sequence (meters)
+    # Coarse-to-fine refinement with early stopping
+    # Default: [2.0, 1.5, 1.0] - starts coarse, refines to 1.0m
+    # Adjust based on environment:
+    # - Urban/structured: [2.0, 1.5, 1.0] or [1.5, 1.0, 0.5]
+    # - Highway/sparse: [3.0, 2.0, 1.5] or [2.5, 2.0, 1.5]
+    multi_scale_resolutions: [2.0, 1.5, 1.0]
+
+    # Minimum improvement ratio for early stopping
+    # If fitness improvement between scales < threshold, stop refinement
+    # Typical values: 0.01-0.03 (2% = good balance)
+    # Lower = more aggressive stopping, higher = more refinement
+    min_improve_ratio: 0.02
