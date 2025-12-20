@@ -122,10 +122,10 @@ ros2 launch ndt_ekf_localization ndt_single_ekf.launch.py enable_rviz:=true
 #### 3. View Localization Results
 
 In RViz, you should see:
-- **Map point cloud** (white/gray)
-- **Current scan** (colored by height)
-- **Ground truth path** (green)
-- **EKF estimated path** (red)
+- **Map point cloud** (colored by height)
+- **Current scan** (red)
+- **Ground truth path** (red)
+- **EKF estimated path** (blue)
 - **Coordinate frames**: map → odom → base_link
 
 **Monitor system status:**
