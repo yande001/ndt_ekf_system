@@ -97,7 +97,7 @@ build: ## Build the ROS2 package
 	@echo ""
 	@echo "$(YELLOW)Sourcing ROS2 environment...$(NC)"
 	@bash -c "source $(ROS_SETUP) && \
-		echo '$(YELLOW)Building $(PKG_NAME)...$(NC)' && \
+		echo -e '$(YELLOW)Building $(PKG_NAME)...$(NC)' && \
 		colcon build --packages-select ndt_omp $(PKG_NAME) --symlink-install"
 	@echo ""
 	@echo "$(GREEN)✓ Build complete!$(NC)"

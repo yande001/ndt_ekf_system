@@ -85,6 +85,7 @@ install(PROGRAMS
   scripts/build_map_from_gt.py
   scripts/ndt_evaluation_node.py
   scripts/analyze_ndt_results.py
+  scripts/odom_to_path_node.py
   DESTINATION lib/${PROJECT_NAME}
 )
 
@@ -96,10 +97,7 @@ install(DIRECTORY
   DESTINATION share/${PROJECT_NAME}
 )
 
-# Install maps directory (empty, for user data)
-install(DIRECTORY maps/
-  DESTINATION share/${PROJECT_NAME}/maps
-)
+# Note: Maps are stored at workspace level, not in package
 
 # Testing
 if(BUILD_TESTING)
