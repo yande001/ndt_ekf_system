@@ -156,7 +156,7 @@ info: ## Display system and workspace information
 	@echo "$(BLUE)Package Name:$(NC)      $(PKG_NAME)"
 	@echo ""
 	@echo "$(YELLOW)ROS2 Environment:$(NC)"
-	@bash -c "source $(ROS_SETUP) 2>/dev/null && ros2 --version || echo '  $(RED)ROS2 not found$(NC)'"
+	@bash -c "source $(ROS_SETUP) 2>/dev/null && which ros2 >/dev/null && echo -e '  $(GREEN)✓ ROS2 Humble$(NC)' || echo -e '  $(RED)✗ ROS2 not found$(NC)'"
 	@echo ""
 	@echo "$(YELLOW)Build Status:$(NC)"
 	@if [ -d "install" ]; then \
