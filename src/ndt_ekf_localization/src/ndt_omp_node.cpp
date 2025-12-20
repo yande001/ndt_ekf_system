@@ -165,6 +165,14 @@ public:
     this->declare_parameter("multi_scale_resolutions", std::vector<double>{2.0, 1.5, 1.0});
     this->declare_parameter("min_improve_ratio", 0.02);
 
+    // EKF velocity prediction parameters (bidirectional feedback - single-EKF)
+    this->declare_parameter("use_ekf_prediction", false);
+    this->declare_parameter("ekf_topic", "/odometry/filtered");
+    this->declare_parameter("ekf_timeout", 0.5);
+    this->declare_parameter("max_prediction_dt", 0.2);
+    this->declare_parameter("use_ekf_yaw", false);
+    this->declare_parameter("enable_ekf_diagnostics", true);
+
     // Get parameters
     ndt_resolution_ = this->get_parameter("ndt_resolution").as_double();
     ndt_max_iterations_ = this->get_parameter("ndt_max_iterations").as_int();
@@ -190,6 +198,12 @@ public:
     anisotropy_threshold_ = this->get_parameter("anisotropy_threshold").as_double();
     multi_scale_resolutions_ = this->get_parameter("multi_scale_resolutions").as_double_array();
     min_improve_ratio_ = this->get_parameter("min_improve_ratio").as_double();
+    use_ekf_prediction_ = this->get_parameter("use_ekf_prediction").as_bool();
+    ekf_topic_ = this->get_parameter("ekf_topic").as_string();
+    ekf_timeout_ = this->get_parameter("ekf_timeout").as_double();
+    max_prediction_dt_ = this->get_parameter("max_prediction_dt").as_double();
+    use_ekf_yaw_ = this->get_parameter("use_ekf_yaw").as_bool();
+    enable_ekf_diagnostics_ = this->get_parameter("enable_ekf_diagnostics").as_bool();
 
     // Initialize NDT
     ndt_ = std::make_shared<pclomp::NormalDistributionsTransform<pcl::PointXYZ, pcl::PointXYZ>>();
@@ -235,6 +249,17 @@ public:
       imu_topic_, rclcpp::SensorDataQoS(),
       std::bind(&NdtOmpNode::imu_callback, this, std::placeholders::_1));
 
+    // Subscribe to single-EKF odometry for velocity-based pose prediction (bidirectional feedback)
+    if (use_ekf_prediction_) {
+      ekf_odom_sub_ = this->create_subscription<nav_msgs::msg::Odometry>(
+        ekf_topic_, rclcpp::SensorDataQoS(),
+        std::bind(&NdtOmpNode::ekf_odom_callback, this, std::placeholders::_1));
+      RCLCPP_INFO(this->get_logger(), "EKF velocity prediction ENABLED - subscribing to %s",
+                  ekf_topic_.c_str());
+    } else {
+      RCLCPP_INFO(this->get_logger(), "EKF velocity prediction DISABLED - using previous pose method");
+    }
+
     // Create publishers
     pose_pub_ = this->create_publisher<geometry_msgs::msg::PoseStamped>("/ndt_pose", 10);
     pose_with_cov_pub_ = this->create_publisher<geometry_msgs::msg::PoseWithCovarianceStamped>(
@@ -261,6 +286,10 @@ public:
     imu_initialized_ = false;
     initial_imu_yaw_ = 0.0;
     initial_pose_yaw_ = 0.0;
+
+    // Initialize EKF prediction state (bidirectional feedback)
+    last_ekf_time_ = rclcpp::Time(0, 0, RCL_ROS_TIME);
+    ekf_initialized_ = false;
 
     // Initialize path for visualization
     ndt_path_.header.frame_id = map_frame_;
@@ -392,6 +421,130 @@ private:
     }
   }
 
+  void ekf_odom_callback(const nav_msgs::msg::Odometry::SharedPtr msg)
+  {
+    // Store latest EKF odometry state for velocity-based pose prediction
+    latest_ekf_odom_ = msg;
+    last_ekf_time_ = msg->header.stamp;
+
+    // Extract pose and twist for quick access in prediction
+    ekf_pose_ = msg->pose.pose;
+    ekf_twist_ = msg->twist.twist;
+
+    // Mark EKF as initialized
+    ekf_initialized_ = true;
+
+    // Diagnostic logging (throttled to avoid spam - every 10 seconds)
+    if (enable_ekf_diagnostics_) {
+      RCLCPP_INFO_THROTTLE(this->get_logger(), *this->get_clock(), 10000,
+        "EKF state: pos=(%.2f, %.2f) m, vel=(%.2f, %.2f) m/s, vyaw=%.3f rad/s",
+        ekf_pose_.position.x, ekf_pose_.position.y,
+        ekf_twist_.linear.x, ekf_twist_.linear.y,
+        ekf_twist_.angular.z);
+    }
+  }
+
+  // Predict pose at target timestamp using EKF velocity extrapolation
+  // Uses previous NDT pose (map frame) + EKF velocities to predict motion
+  Eigen::Matrix4f predict_pose_from_ekf(const rclcpp::Time& target_time)
+  {
+    // Default fallback: use previous pose
+    Eigen::Matrix4f predicted_pose = previous_pose_;
+
+    // Validation 1: Is EKF initialized?
+    if (!ekf_initialized_) {
+      if (enable_ekf_diagnostics_) {
+        RCLCPP_WARN_THROTTLE(this->get_logger(), *this->get_clock(), 5000,
+          "EKF not initialized - using previous pose");
+      }
+      return predicted_pose;
+    }
+
+    // Validation 2: Is EKF data fresh enough?
+    double ekf_age = (target_time - last_ekf_time_).seconds();
+    if (ekf_age > ekf_timeout_) {
+      RCLCPP_WARN_THROTTLE(this->get_logger(), *this->get_clock(), 5000,
+        "EKF data stale (%.2f s > %.2f s timeout) - using previous pose",
+        ekf_age, ekf_timeout_);
+      return predicted_pose;
+    }
+
+    // Compute prediction time delta
+    double dt = (target_time - last_ekf_time_).seconds();
+
+    // Validation 3: Is prediction dt reasonable?
+    if (std::abs(dt) > max_prediction_dt_) {
+      RCLCPP_WARN_THROTTLE(this->get_logger(), *this->get_clock(), 5000,
+        "Prediction dt too large (%.2f s) - clamping to %.2f s",
+        dt, max_prediction_dt_);
+      dt = std::copysign(max_prediction_dt_, dt);
+    }
+
+    // Extract base position from previous NDT pose (map frame)
+    // CRITICAL: Use previous_pose_, NOT ekf_pose_!
+    // ekf_pose_ is in odom frame (starts at 0,0), but NDT needs map frame
+    double x_base = previous_pose_(0, 3);
+    double y_base = previous_pose_(1, 3);
+    double z_base = previous_pose_(2, 3);
+
+    // Extract velocities from EKF (frame-independent for short dt)
+    double vx = ekf_twist_.linear.x;
+    double vy = ekf_twist_.linear.y;
+    double vyaw = ekf_twist_.angular.z;
+
+    // Predict position using velocity extrapolation
+    double x_pred = x_base + vx * dt;
+    double y_pred = y_base + vy * dt;
+    double z_pred = z_base;  // Keep z constant (2D ground vehicle)
+
+    // Predict yaw
+    double yaw_pred;
+    if (use_ekf_yaw_) {
+      // Option A: Use EKF yaw with vyaw extrapolation (experimental)
+      // Extract yaw from EKF quaternion
+      double qx = ekf_pose_.orientation.x;
+      double qy = ekf_pose_.orientation.y;
+      double qz = ekf_pose_.orientation.z;
+      double qw = ekf_pose_.orientation.w;
+
+      double siny_cosp = 2.0 * (qw * qz + qx * qy);
+      double cosy_cosp = 1.0 - 2.0 * (qy * qy + qz * qz);
+      double ekf_yaw = std::atan2(siny_cosp, cosy_cosp);
+
+      // Extrapolate yaw using angular velocity
+      yaw_pred = ekf_yaw + vyaw * dt;
+
+      // Normalize to [-π, π]
+      while (yaw_pred > M_PI) yaw_pred -= 2.0 * M_PI;
+      while (yaw_pred < -M_PI) yaw_pred += 2.0 * M_PI;
+    } else {
+      // Option B: Use IMU yaw (RECOMMENDED - proven reliable)
+      yaw_pred = current_imu_yaw_;
+    }
+
+    // Build transformation matrix
+    Eigen::Matrix3f rotation;
+    rotation << std::cos(yaw_pred), -std::sin(yaw_pred), 0,
+                std::sin(yaw_pred),  std::cos(yaw_pred), 0,
+                0, 0, 1;
+
+    predicted_pose.setIdentity();
+    predicted_pose.block<3, 3>(0, 0) = rotation;
+    predicted_pose(0, 3) = static_cast<float>(x_pred);
+    predicted_pose(1, 3) = static_cast<float>(y_pred);
+    predicted_pose(2, 3) = static_cast<float>(z_pred);
+
+    // Diagnostic output (throttled to every 5 seconds)
+    if (enable_ekf_diagnostics_) {
+      RCLCPP_INFO_THROTTLE(this->get_logger(), *this->get_clock(), 5000,
+        "EKF velocity prediction: dt=%.3f s, vel=(%.2f, %.2f) m/s, "
+        "motion=(Δx=%.2f, Δy=%.2f) m, yaw=%.1f°",
+        dt, vx, vy, vx*dt, vy*dt, yaw_pred * 180.0 / M_PI);
+    }
+
+    return predicted_pose;
+  }
+
   // Multi-scale NDT alignment with early stopping
   // Returns the aligned cloud and sets the final transformation in ndt_
   pcl::PointCloud<pcl::PointXYZ>::Ptr multiScaleAlign(
@@ -503,18 +656,30 @@ private:
     // Set scan as NDT source
     ndt_->setInputSource(filtered_cloud);
 
-    // Create initial guess with IMU-predicted yaw
-    Eigen::Matrix4f initial_guess = previous_pose_;
+    // Create initial guess - Use EKF velocity prediction if available, otherwise fallback
+    Eigen::Matrix4f initial_guess;
+    std::string guess_source;
 
-    // If IMU is initialized, use IMU yaw for initial guess
-    if (imu_initialized_) {
-      // Keep position from previous pose, but use IMU-predicted yaw
-      float imu_yaw = static_cast<float>(current_imu_yaw_);
-      Eigen::Matrix3f new_rot;
-      new_rot << std::cos(imu_yaw), -std::sin(imu_yaw), 0,
-                 std::sin(imu_yaw),  std::cos(imu_yaw), 0,
-                 0, 0, 1;
-      initial_guess.block<3, 3>(0, 0) = new_rot;
+    if (use_ekf_prediction_ && ekf_initialized_) {
+      // Primary method: EKF velocity-based prediction
+      // Uses previous NDT pose (map frame) + EKF velocities to predict motion
+      initial_guess = predict_pose_from_ekf(msg->header.stamp);
+      guess_source = "EKF-Velocity";
+    } else {
+      // Fallback method: previous pose + IMU yaw (current behavior)
+      initial_guess = previous_pose_;
+
+      if (imu_initialized_) {
+        // Keep position from previous pose, but use IMU-predicted yaw
+        float imu_yaw = static_cast<float>(current_imu_yaw_);
+        Eigen::Matrix3f new_rot;
+        new_rot << std::cos(imu_yaw), -std::sin(imu_yaw), 0,
+                   std::sin(imu_yaw),  std::cos(imu_yaw), 0,
+                   0, 0, 1;
+        initial_guess.block<3, 3>(0, 0) = new_rot;
+      }
+
+      guess_source = use_ekf_prediction_ ? "Previous+IMU (EKF unavailable)" : "Previous+IMU";
     }
 
     // Debug: Extract yaw from initial guess
@@ -523,7 +688,8 @@ private:
     float imu_yaw_deg = imu_initialized_ ? current_imu_yaw_ * 180.0 / M_PI : init_yaw;
 
     RCLCPP_INFO_THROTTLE(this->get_logger(), *this->get_clock(), 5000,
-        "NDT Initial Guess: x=%.2f, y=%.2f, z=%.2f, yaw=%.1f° (IMU: %.1f°)",
+        "NDT Initial Guess [%s]: x=%.2f, y=%.2f, z=%.2f, yaw=%.1f° (IMU: %.1f°)",
+        guess_source.c_str(),
         initial_guess(0, 3), initial_guess(1, 3), initial_guess(2, 3), init_yaw, imu_yaw_deg);
 
     // Decide whether to use adaptive multi-scale NDT
@@ -787,6 +953,22 @@ private:
   bool imu_initialized_;
   double initial_imu_yaw_;  // IMU yaw at start (to compute delta)
   double initial_pose_yaw_; // Initial pose yaw (from GT)
+
+  // EKF prediction state (bidirectional feedback - single-EKF)
+  rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr ekf_odom_sub_;
+  nav_msgs::msg::Odometry::SharedPtr latest_ekf_odom_;
+  rclcpp::Time last_ekf_time_;
+  geometry_msgs::msg::Pose ekf_pose_;
+  geometry_msgs::msg::Twist ekf_twist_;
+  bool ekf_initialized_;
+
+  // EKF prediction parameters
+  bool use_ekf_prediction_;
+  std::string ekf_topic_;
+  double ekf_timeout_;
+  double max_prediction_dt_;
+  bool use_ekf_yaw_;
+  bool enable_ekf_diagnostics_;
 
   // Parameters
   double ndt_resolution_;
