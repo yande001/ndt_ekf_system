@@ -2,6 +2,17 @@
 
 **3D LiDAR-based localization using NDT scan matching and EKF sensor fusion for ROS2 Humble**
 
+## Demo Video
+
+[![NDT-EKF Localization Demo](https://img.youtube.com/vi/eJf2Bh-vUfI/0.jpg)](https://www.youtube.com/watch?v=eJf2Bh-vUfI)
+
+**Demo Video – Execution Steps:**
+1. `git clone https://github.com/yande001/ndt_ekf_system...`
+2. `cd ndt_ekf_system/`
+3. `make info` – Display system and workspace information
+4. `make all` – Complete setup: install dependencies, download dataset, and build packages
+5. `make run` – Run Single-EKF localization system with RViz visualization
+
 ## System Requirements
 
 ### Hardware Requirements
