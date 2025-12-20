@@ -338,15 +338,3 @@ Update the launch file parameters to point to your data.
 ### Documentation
 - **REP-105** (Coordinate Frames): https://www.ros.org/reps/rep-0105.html
 - **ROS2 Humble**: https://docs.ros.org/en/humble/
-
-## Support
-
-**Project Location**: `~/ndt_ekf_test`
-
-**Package Name**: `ndt_ekf_localization`
-
----
-
-*NDT + EKF Localization System*
-*ROS2 Humble | Ubuntu 22.04*
-*Version 1.0.0*
