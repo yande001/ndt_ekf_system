@@ -84,6 +84,7 @@ install(PROGRAMS
   scripts/initial_pose_publisher.py
   scripts/build_map_from_gt.py
   scripts/ndt_evaluation_node.py
+  scripts/ndt_evaluation_enhanced_node.py
   scripts/analyze_ndt_results.py
   scripts/odom_to_path_node.py
   DESTINATION lib/${PROJECT_NAME}

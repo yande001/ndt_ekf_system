@@ -5,6 +5,7 @@
 #include <geometry_msgs/msg/pose_with_covariance_stamped.hpp>
 #include <nav_msgs/msg/odometry.hpp>
 #include <nav_msgs/msg/path.hpp>
+#include <std_msgs/msg/string.hpp>
 #include <tf2_ros/transform_broadcaster.h>
 #include <tf2_ros/buffer.h>
 #include <tf2_ros/transform_listener.h>
@@ -23,6 +24,8 @@
 #include <deque>
 #include <unordered_map>
 #include <algorithm>
+#include <sstream>
+#include <iomanip>
 
 // Anisotropy statistics for adaptive NDT
 struct AnisotropyStats {
@@ -237,6 +240,7 @@ public:
     pose_with_cov_pub_ = this->create_publisher<geometry_msgs::msg::PoseWithCovarianceStamped>(
       "/ndt_pose_with_covariance", 10);
     path_pub_ = this->create_publisher<nav_msgs::msg::Path>("/ndt_path", 10);
+    diagnostics_pub_ = this->create_publisher<std_msgs::msg::String>("/ndt_diagnostics", 10);
 
     // Create TF broadcaster and listener
     if (publish_tf_) {
@@ -394,6 +398,10 @@ private:
       const pcl::PointCloud<pcl::PointXYZ>::Ptr& source,
       const Eigen::Matrix4f& initial_guess)
   {
+    // Track that adaptive multi-scale was triggered for diagnostics
+    adaptive_triggered_this_scan_ = true;
+    multi_scale_levels_used_ = multi_scale_resolutions_.size();
+
     pcl::PointCloud<pcl::PointXYZ>::Ptr aligned(new pcl::PointCloud<pcl::PointXYZ>);
     Eigen::Matrix4f guess = initial_guess;
     double prev_fitness = std::numeric_limits<double>::infinity();
@@ -724,6 +732,26 @@ private:
                 "NDT aligned | Points: %zu | Iterations: %d | Score: %.3f | Time: %ld ms | Pos: (%.2f, %.2f, %.2f)",
                 filtered_cloud->size(), final_iterations, fitness_score, duration.count(),
                 position.x(), position.y(), position.z());
+
+    // Publish diagnostics in JSON format
+    std::ostringstream diag_json;
+    diag_json << "{"
+              << "\"timestamp\":" << std::fixed << std::setprecision(6) << this->now().seconds() << ","
+              << "\"fitness_score\":" << std::setprecision(4) << fitness_score << ","
+              << "\"iterations\":" << final_iterations << ","
+              << "\"processing_time_ms\":" << std::setprecision(2) << duration.count() << ","
+              << "\"adaptive_triggered\":" << (adaptive_triggered_this_scan_ ? "true" : "false") << ","
+              << "\"multi_scale_levels\":" << multi_scale_levels_used_ << ","
+              << "\"scan_points\":" << filtered_cloud->size()
+              << "}";
+
+    std_msgs::msg::String diag_msg;
+    diag_msg.data = diag_json.str();
+    diagnostics_pub_->publish(diag_msg);
+
+    // Reset diagnostic flags for next scan
+    adaptive_triggered_this_scan_ = false;
+    multi_scale_levels_used_ = 0;
   }
 
   // NDT algorithm
@@ -739,6 +767,7 @@ private:
   rclcpp::Publisher<geometry_msgs::msg::PoseStamped>::SharedPtr pose_pub_;
   rclcpp::Publisher<geometry_msgs::msg::PoseWithCovarianceStamped>::SharedPtr pose_with_cov_pub_;
   rclcpp::Publisher<nav_msgs::msg::Path>::SharedPtr path_pub_;
+  rclcpp::Publisher<std_msgs::msg::String>::SharedPtr diagnostics_pub_;
   std::shared_ptr<tf2_ros::TransformBroadcaster> tf_broadcaster_;
   std::shared_ptr<tf2_ros::Buffer> tf_buffer_;
   std::shared_ptr<tf2_ros::TransformListener> tf_listener_;
@@ -796,6 +825,10 @@ private:
   double fitness_score_sum_ = 0.0;
   double fitness_score_min_ = std::numeric_limits<double>::max();
   double fitness_score_max_ = 0.0;
+
+  // Diagnostic tracking for adaptive NDT
+  bool adaptive_triggered_this_scan_ = false;
+  int multi_scale_levels_used_ = 0;
 };
 
 int main(int argc, char** argv)
