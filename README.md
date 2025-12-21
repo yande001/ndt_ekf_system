@@ -13,6 +13,12 @@
 4. `make all` – Complete setup: install dependencies, download dataset, and build packages
 5. `make run` – Run Single-EKF localization system with RViz visualization
 
+## Report
+
+For detailed technical documentation on the implementation and methodology, see our report:
+
+**[Practical_Implementation_of_NDT_and_EKF_for_LiDAR_Based_3D_Localization.pdf](Practical_Implementation_of_NDT_and_EKF_for_LiDAR_Based_3D_Localization.pdf)**
+
 ## System Requirements
 
 ### Hardware Requirements
